@@ -5,6 +5,8 @@
   const SKIP_GROUPS = /news|noticias|nachrichten|sport|music|música|musik|shop|weather|local|relig|faith|radio|podcast|holiday|xmas|christmas|trending|spotlight/i;
   const SKIP_TITLES = /^(movie|movies|película|peliculas|películas|film|films|paid programming|off air|sign off|tba|to be announced|programa|programación|news|live|en vivo|sports?)$/i;
   const SKIP_SHOW = /fireplace|blizzard|aquarium|^bloomberg|^bbc |\blive$|\bLT$|pluto tv|^azteca|^caras tv|^allocin|^adoro cinema|ab \d+:\d+ uhr|startet um/i;
+  // ニュース専門の無料チャンネル（番組表のジャンルで見分ける）
+  const NEWS = /news|noticias|nachrichten|nouvelles|notizie|notícias|nyheter|nyheder|뉴스|समाचार/i;
   const SERVICES = [
     { key: 'PlutoTV', prefix: 'plu', label: 'Pluto TV' },
     { key: 'SamsungTVPlus', prefix: 'stvp', label: 'Samsung TV Plus' },
@@ -50,10 +52,12 @@
     for (const s of SERVICES) {
       const json = sources[s.key]; if (!json) continue;
       for (const { region, id, c } of channelsOf(json)) {
-        const show = showOf(c); if (!show) continue;
+        const show = showOf(c);
+        const news = !show && NEWS.test([c.group, ...(c.groups || [])].filter(Boolean).join(' '));
+        if (!show && !news) continue;
         const u = `https://jmp2.uk/${s.prefix}-${id}.m3u8`;
         let e = byUrl.get(u);
-        if (!e) { e = { n: c.name, l: c.logo || '', u, s: show, v: s.label, c: [] }; byUrl.set(u, e); }
+        if (!e) { e = show ? { n: c.name, l: c.logo || '', u, s: show, v: s.label, c: [] } : { n: c.name, l: c.logo || '', u, g: 'news', v: s.label, c: [] }; byUrl.set(u, e); }
         const cn = regionName(region);
         if (cn && !e.c.includes(cn)) e.c.push(cn);
       }

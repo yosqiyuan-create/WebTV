@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.6
+/* Web TV by Urushihara v1.0.7
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.6';
+  const VERSION = '1.0.7';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -17,7 +17,8 @@
     { id: 'movie', ja: '映画', cats: ['Movies'] },
     { id: 'sports', ja: 'スポーツ', cats: ['Sports'] },
     { id: 'music', ja: '音楽', cats: ['Music'] },
-    { id: 'variety', ja: 'バラエティ', cats: ['Entertainment', 'Comedy'] }
+    { id: 'variety', ja: 'バラエティ', cats: ['Entertainment', 'Comedy'] },
+    { id: 'news', ja: 'ニュース', cats: ['News'] }
   ];
   // 大人向けは他の分類と分けて扱う（国の一覧・他のジャンルには出さない）
   const ADULT = { id: 'adult', ja: '大人向け', cats: ['XXX', 'Adult'] };
@@ -944,7 +945,7 @@
   function integrateSingles(d, list) {
     const N = WebTVSingle.norm;
     const nameMap = new Map();
-    for (const e of list) nameMap.set(N(e.n.replace(/^pluto tv\s+/i, '')), e.s);
+    for (const e of list) if (e.s) nameMap.set(N(e.n.replace(/^pluto tv\s+/i, '')), e.s);
     const byKey = new Map(d.countries.map(c => [c.key, c]));
     let added = false;
     for (const e of list) {
@@ -958,7 +959,8 @@
           if (!ch.countries.includes(c.key)) { ch.countries.push(c.key); c.cands.push(ch); }
         }
       }
-      ch.genres.add('single'); ch.show = e.s;
+      if (e.g === 'news') ch.genres.add('news');
+      else { ch.genres.add('single'); ch.show = e.s; }
     }
     for (const ch of d.chs) {
       if (ch.show) continue;

@@ -1,5 +1,5 @@
-/* Web TV v1.0.6 — 画面の部品だけを保存。テレビの映像は保存しない */
-const CACHE = 'webtv-v1.0.6';
+/* Web TV v1.0.7 — 画面の部品だけを保存。テレビの映像は保存しない */
+const CACHE = 'webtv-v1.0.7';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'vendor/hls.min.js', 'vendor/mux.min.js', 'single.js', 'data/single.json', 'data/countries.json', 'data/index.country.m3u', 'data/index.category.m3u',
   'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 
