@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon-192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.0</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.1</span></span>
   </div>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
@@ -29,17 +29,21 @@
   <div class="vwrap" id="vwrap">
     <video id="video" playsinline controls></video>
     <div id="vmsg" class="vmsg" hidden></div>
+    <div id="recDot" class="recdot" hidden>● 録画中</div>
   </div>
   <div class="pbar">
     <div class="pinfo"><b id="pname"></b><span id="pcountry"></span></div>
     <button id="favNow" class="icon" type="button" aria-label="お気に入り">☆</button>
+    <button id="recBtn" class="rec" type="button">● 録画開始</button>
     <button id="fullBtn" type="button">全画面</button>
     <button id="closeBtn" type="button">閉じる</button>
   </div>
+  <div id="recInfo" class="recinfo" hidden></div>
 </section>
 
 <main>
   <div id="status" class="status" hidden></div>
+  <p id="dataInfo" class="datainfo"></p>
 
   <!-- メイン画面 -->
   <div id="home">
@@ -47,6 +51,12 @@
       <h2>お気に入り</h2>
       <div id="favList" class="chlist"></div>
       <p id="favEmpty" class="muted">局の ☆ を押すとここに保存されます。</p>
+    </section>
+
+    <section id="recSection" hidden>
+      <h2>録画したもの</h2>
+      <p class="muted">「ファイルに保存」を押すと、iPhoneの「ファイル」や写真などに保存できます。</p>
+      <div id="recList" class="reclist"></div>
     </section>
 
     <section>
@@ -79,6 +89,7 @@
 </main>
 
 <script src="vendor/hls.min.js"></script>
+<script src="vendor/mux.min.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

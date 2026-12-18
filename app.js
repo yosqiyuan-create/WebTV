@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.0
+/* Web TV by Urushihara v1.0.1
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.0';
+  const VERSION = '1.0.1';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -11,7 +11,10 @@
   const DATA_KEY = './__webtv_index.m3u';
   const PROBE_KEY = 'webtv-probe-v1';
   const FAV_KEY = 'webtv-fav-v1';
-  const PROBE_TTL = 12 * 3600 * 1000;
+  const PROBE_TTL = 12 * 3600 * 1000;      // 見れた局の確認結果の有効期間
+  const FAIL_TTL = 6 * 3600 * 1000;        // 見れなかった局は6時間たったら確認し直す
+  const DATA_MAX_AGE = 6 * 3600 * 1000;    // 局リストは6時間ごとに自動で取り直す
+  const DATAINFO_KEY = 'webtv-datainfo-v1';
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -25,7 +28,7 @@
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   let probeCache = load(PROBE_KEY, {});
-  { const now = Date.now(); for (const u in probeCache) if (now - probeCache[u].t > PROBE_TTL) delete probeCache[u]; }
+  { const now = Date.now(); for (const u in probeCache) if (now - probeCache[u].t > (probeCache[u].ok ? PROBE_TTL : FAIL_TTL)) delete probeCache[u]; }
   let favs = load(FAV_KEY, []);
   let saveProbeTimer = 0;
   const saveProbe = () => { clearTimeout(saveProbeTimer); saveProbeTimer = setTimeout(() => save(PROBE_KEY, probeCache), 400); };
@@ -294,9 +297,11 @@
   }
   function vmsg(t) { $('vmsg').textContent = t; $('vmsg').hidden = !t; }
   function play(ch) {
+    if (rec && rec.ch !== ch) stopRec();
     stopMedia();
     current = ch;
     $('playerBox').hidden = false;
+    document.body.classList.add('watching');
     $('pname').textContent = ch.name;
     $('pcountry').textContent = ch.countries.map(countryJa).join('・') + (ch.quality ? ' · ' + ch.quality : '');
     updateFavNow();
@@ -343,7 +348,7 @@
     scheduleReasons(); refreshLists();
   });
   function refreshLists() { if (openKey) renderChannels(); else { renderFavs(); renderCountries(); } }
-  function closePlayer() { stopMedia(); current = null; $('playerBox').hidden = true; vmsg(''); refreshLists(); }
+  function closePlayer() { if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); }
   function updateFavNow() { $('favNow').textContent = current && favs.some(f => f.url === current.url) ? '★' : '☆'; }
   function fullscreen() {
     const w = $('vwrap');
@@ -388,6 +393,227 @@
     setTimeout(() => { $('copyDone').hidden = true; }, 4000);
   }
 
+  // ---------- 録画（配信の映像データをそのまま受け取ってファイルにする） ----------
+  let rec = null;
+  const recItems = new Map();
+  class RecErr extends Error {}
+  const fmtDur = s => { s = Math.round(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+  const fmtSize = b => b > 1e9 ? (b / 1e9).toFixed(2) + 'GB' : (b / 1e6).toFixed(1) + 'MB';
+  function recMsg(html) { $('recInfo').innerHTML = html; $('recInfo').hidden = !html; }
+  const recExplain = e => e instanceof TimeoutErr ? '配信サーバーの応答が遅すぎます。'
+    : (e instanceof TypeError ? '配信元がブラウザからのデータ取得を許可していない（CORS制限）ため、この局は録画できません（見ることはできます）。' : (e && e.message) || String(e));
+
+  function idb() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('webtv-rec', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('rec', { keyPath: 'id' });
+      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+    });
+  }
+  async function idbDo(mode, fn) {
+    const d = await idb();
+    return new Promise((res, rej) => {
+      const tx = d.transaction('rec', mode); const req = fn(tx.objectStore('rec'));
+      tx.oncomplete = () => res(req && req.result); tx.onerror = () => rej(tx.error); tx.onabort = () => rej(tx.error);
+    });
+  }
+
+  function pickVariant(txt, base) {
+    const lines = txt.split(/\r?\n/);
+    let best = null;
+    const audioUris = {};
+    for (const l of lines) if (/^#EXT-X-MEDIA:/.test(l) && /TYPE=AUDIO/.test(l) && /URI="/.test(l)) {
+      const g = (l.match(/GROUP-ID="([^"]+)"/) || [])[1]; if (g) audioUris[g] = true;
+    }
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+      const bw = +((lines[i].match(/[^-]BANDWIDTH=(\d+)/) || [])[1] || 0);
+      const ag = (lines[i].match(/AUDIO="([^"]+)"/) || [])[1];
+      for (let j = i + 1; j < lines.length; j++) {
+        const u = lines[j].trim();
+        if (u && !u.startsWith('#')) { if (!best || bw > best.bw) best = { bw, url: new URL(u, base).href, sepAudio: !!(ag && audioUris[ag]) }; break; }
+      }
+    }
+    return best;
+  }
+  function parseMedia(txt, base) {
+    let seq = 0, target = 4, key = null, map = null, end = false, dur = null;
+    const segs = [];
+    for (const raw of txt.split(/\r?\n/)) {
+      const l = raw.trim(); if (!l) continue;
+      if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) seq = parseInt(l.split(':')[1], 10) || 0;
+      else if (l.startsWith('#EXT-X-TARGETDURATION:')) target = parseFloat(l.split(':')[1]) || 4;
+      else if (l.startsWith('#EXT-X-KEY:')) { const m = (l.match(/METHOD=([^,\s]+)/) || [])[1]; key = m && m !== 'NONE' ? m : null; }
+      else if (l.startsWith('#EXT-X-MAP:')) { const u = (l.match(/URI="([^"]+)"/) || [])[1]; if (u) map = new URL(u, base).href; }
+      else if (l.startsWith('#EXT-X-ENDLIST')) end = true;
+      else if (l.startsWith('#EXTINF:')) dur = parseFloat(l.slice(8)) || 0;
+      else if (!l.startsWith('#') && dur !== null) { segs.push({ sn: seq + segs.length, url: new URL(l, base).href, dur }); dur = null; }
+    }
+    return { segs, target, key, map, end };
+  }
+
+  // 録画ファイルが0秒から始まるよう、各トラックの時刻（tfdt）を録画開始時点からに直す
+  function shiftTfdt(b, r) {
+    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+    if (!r.base) r.base = {};
+    const walk = (start, end, path) => {
+      let pos = start, track = 0;
+      while (pos + 8 <= end) {
+        let size = dv.getUint32(pos); const type = String.fromCharCode(b[pos + 4], b[pos + 5], b[pos + 6], b[pos + 7]);
+        let hdr = 8;
+        if (size === 1) { size = Number(dv.getBigUint64(pos + 8)); hdr = 16; } else if (size === 0) size = end - pos;
+        if (size < hdr || pos + size > end) return;
+        if (type === 'moof' || type === 'traf') walk(pos + hdr, pos + size, type);
+        else if (type === 'sidx' && path === '') { b[pos + 4] = 0x66; b[pos + 5] = 0x72; b[pos + 6] = 0x65; b[pos + 7] = 0x65; } // 古い時刻の索引は無効化（free）
+        else if (type === 'tfhd' && path === 'traf') track = dv.getUint32(pos + hdr + 4);
+        else if (type === 'tfdt' && path === 'traf') {
+          const v = b[pos + hdr], o = pos + hdr + 4;
+          const t = v === 1 ? dv.getBigUint64(o) : BigInt(dv.getUint32(o));
+          if (r.base[track] === undefined) r.base[track] = t;
+          const n = t - r.base[track] < 0n ? 0n : t - r.base[track];
+          if (v === 1) dv.setBigUint64(o, n); else dv.setUint32(o, Number(n));
+        }
+        pos += size;
+      }
+    };
+    walk(0, b.length, '');
+  }
+
+  async function startRec() {
+    if (!current || rec) return;
+    const ch = current, btn = $('recBtn');
+    btn.disabled = true; recMsg('録画の準備中…');
+    try {
+      const r = await tfetch(ch.url, { cache: 'no-store' }, 10000);
+      if (!r.ok) throw new RecErr(`配信サーバーがエラーを返しました（HTTP ${r.status}）。`);
+      const txt = await r.text();
+      let mediaUrl = r.url || ch.url, note = '';
+      if (txt.includes('#EXT-X-STREAM-INF')) {
+        const v = pickVariant(txt, mediaUrl);
+        if (!v) throw new RecErr('配信の中身を読み取れませんでした。');
+        mediaUrl = v.url;
+        if (v.sepAudio) note = '\n※ この局は音声が別の配信になっているため、映像だけの録画になる場合があります。';
+      }
+      rec = { ch, mediaUrl, lastSn: -1, parts: [], raw: [], bytes: 0, dur: 0, started: Date.now(), kind: null, init: null, tm: null, timer: 0, note, errors: 0, target: 4 };
+      btn.classList.add('on'); btn.textContent = '■ 録画停止'; $('recDot').hidden = false;
+      recMsg('● 録画中 0:00' + esc(note));
+      recTick(true);
+    } catch (e) {
+      rec = null;
+      recMsg('録画できません：' + esc(recExplain(e)));
+    } finally { btn.disabled = false; }
+  }
+
+  function addSeg(r, b) {
+    r.bytes += b.length;
+    if (r.kind === 'fmp4') { try { shiftTfdt(b, r); } catch {} r.parts.push(b); return; }
+    if (r.kind === 'ts' && b[0] === 0x47 && window.muxjs) {
+      if (!r.tm) {
+        r.tm = new muxjs.mp4.Transmuxer();
+        r.tm.on('data', seg => {
+          if (!r.init && seg.initSegment && seg.initSegment.length) r.init = new Uint8Array(seg.initSegment);
+          if (seg.data && seg.data.length) r.parts.push(new Uint8Array(seg.data));
+        });
+      }
+      if (r.raw) r.raw.push(b);
+      try { r.tm.push(b); r.tm.flush(); } catch { r.kind = 'raw'; }
+      if (r.init && r.raw) r.raw = null; // MP4にできたので元データは捨てる（メモリ節約）
+      return;
+    }
+    r.kind = 'raw';
+    if (!r.raw) r.raw = [];
+    r.raw.push(b);
+  }
+
+  async function recTick(first) {
+    const r = rec; if (!r) return;
+    try {
+      const res = await tfetch(r.mediaUrl, { cache: 'no-store' }, 10000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const pl = parseMedia(await res.text(), res.url || r.mediaUrl);
+      if (pl.key) throw new RecErr(`この局の配信は暗号化（${pl.key}）されているため録画できません（見ることはできます）。`);
+      r.target = pl.target;
+      if (first) {
+        r.kind = pl.map ? 'fmp4' : 'ts';
+        if (pl.map) {
+          const ir = await tfetch(pl.map, {}, 15000);
+          if (!ir.ok) throw new RecErr('録画の準備データを取得できませんでした。');
+          r.init = new Uint8Array(await ir.arrayBuffer());
+        }
+        r.lastSn = pl.segs.length ? pl.segs[Math.max(0, pl.segs.length - 2)].sn - 1 : -1;
+      }
+      if (pl.segs.length && pl.segs[pl.segs.length - 1].sn < r.lastSn - 5) r.lastSn = pl.segs[0].sn - 1; // 配信が再開し番号が戻った
+      for (const sg of pl.segs) {
+        if (sg.sn <= r.lastSn) continue;
+        if (rec !== r) return;
+        const sr = await tfetch(sg.url, {}, 20000);
+        if (!sr.ok) throw new Error(`HTTP ${sr.status}`);
+        addSeg(r, new Uint8Array(await sr.arrayBuffer()));
+        r.lastSn = sg.sn; r.dur += sg.dur;
+      }
+      r.errors = 0;
+      if (rec === r) recMsg(`● 録画中 ${fmtDur(r.dur)}・${fmtSize(r.bytes)}` + esc(r.note));
+      if (pl.end) { stopRec('配信が終わったので録画を止めました。'); return; }
+    } catch (e) {
+      if (rec !== r) return;
+      if (e instanceof RecErr || first) { stopRec('録画できません：' + recExplain(e)); return; }
+      if (++r.errors >= 5) { stopRec('配信の取得に5回続けて失敗したため、録画を止めました：' + recExplain(e)); return; }
+    }
+    if (rec === r) r.timer = setTimeout(() => recTick(false), Math.max(1000, r.target * 500));
+  }
+
+  async function stopRec(reason) {
+    const r = rec; if (!r) return;
+    rec = null; clearTimeout(r.timer);
+    const btn = $('recBtn'); btn.classList.remove('on'); btn.textContent = '● 録画開始'; $('recDot').hidden = true;
+    const pre = reason ? esc(reason) + '\n' : '';
+    let blob, ext;
+    if (r.init && r.parts.length && r.kind !== 'raw') { blob = new Blob([r.init, ...r.parts], { type: 'video/mp4' }); ext = 'mp4'; }
+    else if (r.raw && r.raw.length) { blob = new Blob(r.raw, { type: 'video/mp2t' }); ext = 'ts'; }
+    if (!blob) { recMsg(pre + '録画できたデータがないため、ファイルは作りませんでした。'); return; }
+    const item = { id: Date.now(), name: r.ch.name, country: countryJa(r.ch.countries[0]), date: r.started, dur: Math.round(r.dur), size: blob.size, ext, type: blob.type, blob };
+    recItems.set(item.id, item);
+    try { await idbDo('readwrite', st => st.put(item)); }
+    catch { item.memOnly = true; }
+    recMsg(pre + `録画を保存しました（${fmtDur(item.dur)}・${fmtSize(item.size)}）。 <button type="button" data-save="${item.id}">ファイルに保存</button>` +
+      (item.memOnly ? '\n※ 端末の保存領域に入れられなかったため、アプリを閉じると消えます。今すぐ「ファイルに保存」してください。' : '\nメイン画面の「録画したもの」からも保存できます。'));
+    renderRecordings();
+  }
+
+  async function renderRecordings() {
+    try { const all = await idbDo('readonly', st => st.getAll()); for (const it of all || []) recItems.set(it.id, it); } catch {}
+    const items = [...recItems.values()].sort((a, b) => b.id - a.id);
+    $('recSection').hidden = !items.length;
+    $('recList').innerHTML = items.map(it => `<div class="recitem"><div class="ri"><b>${esc(it.name)}</b><span>${esc(it.country)}・${esc(new Date(it.date).toLocaleString('ja-JP'))}・${fmtDur(it.dur)}・${fmtSize(it.size)}・${esc(it.ext.toUpperCase())}</span></div><button type="button" data-save="${it.id}">ファイルに保存</button><button type="button" data-del="${it.id}">削除</button></div>`).join('');
+  }
+  function recFileName(it) {
+    const d = new Date(it.date), p = n => String(n).padStart(2, '0');
+    return `WebTV_${it.name.replace(/[\\/:*?"<>|\s]+/g, '_')}_${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}.${it.ext}`;
+  }
+  function saveRecording(id) {
+    const it = recItems.get(id); if (!it) return;
+    const name = recFileName(it);
+    let file = null;
+    try { file = new File([it.blob], name, { type: it.type }); } catch {}
+    if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: name }).catch(e => { if (!e || e.name !== 'AbortError') downloadBlob(it.blob, name); });
+      return;
+    }
+    downloadBlob(it.blob, name);
+  }
+  function downloadBlob(blob, name) {
+    const u = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 60000);
+  }
+  async function deleteRecording(id) {
+    const b = document.querySelector(`[data-del="${id}"]`);
+    if (b && !b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'もう一度押すと削除'; setTimeout(() => { if (b.isConnected) { delete b.dataset.sure; b.textContent = '削除'; } }, 4000); return; }
+    recItems.delete(id);
+    try { await idbDo('readwrite', st => st.delete(id)); } catch {}
+    renderRecordings();
+  }
+
   // ---------- 状態表示 ----------
   function showStatus(t) { $('status').textContent = t; $('status').hidden = !t; }
 
@@ -406,7 +632,20 @@
     throw new Error('局リストを取得できませんでした。\n' + errs.join('\n'));
   }
   async function storeData(text) {
-    try { const c = await caches.open(DATA_CACHE); await c.put(DATA_KEY, new Response(text, { headers: { 'content-type': 'text/plain', 'x-saved': String(Date.now()) } })); } catch {}
+    const now = Date.now();
+    try { const c = await caches.open(DATA_CACHE); await c.put(DATA_KEY, new Response(text, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } })); } catch {}
+    return now;
+  }
+  let dataSaved = 0, autoBusy = false;
+  async function autoUpdate() {
+    if (autoBusy || Date.now() - dataSaved < DATA_MAX_AGE) return;
+    autoBusy = true;
+    try {
+      const t = await fetchFresh();
+      const saved = await storeData(t);
+      dataSaved = saved;
+      applyData(t, saved, true);
+    } catch {} finally { autoBusy = false; }
   }
   async function readData() {
     try {
@@ -418,8 +657,20 @@
     if (!r.ok) throw new Error('同梱の局リストを読めません（HTTP ' + r.status + '）');
     return { text: await r.text(), saved: 0 };
   }
-  function applyData(text) {
+  function applyData(text, saved, fresh) {
     const d = parseM3U(text);
+    const info = load(DATAINFO_KEY, {});
+    if (fresh && chByUrl.size) {
+      let added = 0, removed = 0;
+      for (const u of d.byUrl.keys()) if (!chByUrl.has(u)) added++;
+      for (const u of chByUrl.keys()) if (!d.byUrl.has(u)) removed++;
+      info.added = added; info.removed = removed; info.at = saved;
+      save(DATAINFO_KEY, info);
+    }
+    const when = saved ? new Date(saved).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '同梱データ';
+    $('dataInfo').textContent = `局リスト：${when}・候補${d.chs.length}局` +
+      (info.at === saved && saved && info.added != null ? `・前回から新しく増えた局 ${info.added}局 / なくなった局 ${info.removed}局` : '') +
+      '。6時間ごとに自動で最新にし、見れなかった局も6時間ごとに確認し直します。';
     countries = d.countries; chs = d.chs; chByUrl = d.byUrl;
     renderCountries(); renderFavs(); renderReasons();
     if (openKey) renderChannels();
@@ -431,7 +682,11 @@
     showStatus('');
     try {
       const text = await fetchFresh();
-      await storeData(text);
+      const saved = await storeData(text);
+      { const d = parseM3U(text); let added = 0, removed = 0;
+        for (const u of d.byUrl.keys()) if (!chByUrl.has(u)) added++;
+        for (const u of chByUrl.keys()) if (!d.byUrl.has(u)) removed++;
+        save(DATAINFO_KEY, { added, removed, at: saved }); }
       probeCache = {}; save(PROBE_KEY, probeCache);
       for (const k in runtimeFail) delete runtimeFail[k];
       if ('serviceWorker' in navigator) {
@@ -453,6 +708,8 @@
     if (t.dataset.c) return openCountry(t.dataset.c);
     if (t.dataset.play) { const ch = chs[+t.dataset.play]; if (ch) play(ch); return; }
     if (t.dataset.fav) { const ch = chs[+t.dataset.fav]; if (ch) toggleFav(ch); return; }
+    if (t.dataset.save) return saveRecording(+t.dataset.save);
+    if (t.dataset.del) return deleteRecording(+t.dataset.del);
     switch (t.id) {
       case 'updateBtn': return updateAll();
       case 'backBtn': return history.state && history.state.c ? history.back() : goHome();
@@ -460,6 +717,7 @@
       case 'fullBtn': return fullscreen();
       case 'favNow': return current && toggleFav(current);
       case 'copyBtn': return copyReasons();
+      case 'recBtn': return rec ? stopRec() : startRec();
     }
   });
   $('search').addEventListener('input', renderCountries);
@@ -475,14 +733,16 @@
     } catch {}
     try {
       const { text, saved } = await readData();
-      applyData(text);
-      if (Date.now() - saved > 24 * 3600 * 1000) {
-        fetchFresh().then(async t => { await storeData(t); if (!current && !openKey) applyData(t); }).catch(() => {});
-      }
+      dataSaved = saved;
+      applyData(text, saved, false);
+      autoUpdate();
+      setInterval(autoUpdate, 15 * 60 * 1000);
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) autoUpdate(); });
     } catch (e) {
       showStatus('局リストを読み込めませんでした。\n' + ((e && e.message) || e));
     }
     if (location.hash === '#c') history.replaceState(null, '', location.pathname);
+    renderRecordings();
   }
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
