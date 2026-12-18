@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.1
+/* Web TV by Urushihara v1.0.2
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.1';
+  const VERSION = '1.0.2';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -11,8 +11,10 @@
   const DATA_KEY = './__webtv_index.m3u';
   const PROBE_KEY = 'webtv-probe-v1';
   const FAV_KEY = 'webtv-fav-v1';
-  const PROBE_TTL = 12 * 3600 * 1000;      // 見れた局の確認結果の有効期間
-  const FAIL_TTL = 6 * 3600 * 1000;        // 見れなかった局は6時間たったら確認し直す
+  const PROBE_TTL = 12 * 3600 * 1000;      // 見れた局：12時間たったら裏で確認し直す（その間も前回の結果ですぐ出す）
+  const FAIL_TTL = 6 * 3600 * 1000;        // 見れなかった局：6時間たったら裏で確認し直す
+  const KEEP_MAX = 30 * 24 * 3600 * 1000;  // 確認結果は30日まで覚えておく
+  const WORKERS = 20;                       // 同時に確認する局の数
   const DATA_MAX_AGE = 6 * 3600 * 1000;    // 局リストは6時間ごとに自動で取り直す
   const DATAINFO_KEY = 'webtv-datainfo-v1';
 
@@ -28,7 +30,8 @@
   const load = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } };
   const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
   let probeCache = load(PROBE_KEY, {});
-  { const now = Date.now(); for (const u in probeCache) if (now - probeCache[u].t > (probeCache[u].ok ? PROBE_TTL : FAIL_TTL)) delete probeCache[u]; }
+  { const now = Date.now(); for (const u in probeCache) if (now - probeCache[u].t > KEEP_MAX) delete probeCache[u]; }
+  const isStale = rec => !rec || Date.now() - rec.t > (rec.ok ? PROBE_TTL : FAIL_TTL);
   let favs = load(FAV_KEY, []);
   let saveProbeTimer = 0;
   const saveProbe = () => { clearTimeout(saveProbeTimer); saveProbeTimer = setTimeout(() => save(PROBE_KEY, probeCache), 400); };
@@ -141,37 +144,21 @@
   }
 
   const sem = n => { let a = 0; const q = []; return async fn => { if (a >= n) await new Promise(r => q.push(r)); a++; try { return await fn(); } finally { a--; q.length && q.shift()(); } }; };
-  const fetchSlot = sem(6);
-  const videoSlot = sem(2);
+  const videoSlot = sem(4);
 
   const FAIL_CORS = '配信元がブラウザからの読み込みを許可していない（CORS制限）ため、この端末のブラウザでは再生できません。';
   async function probe(url) {
     try {
-      const r = await tfetch(url, { cache: 'no-store' }, 9000);
+      const r = await tfetch(url, { cache: 'no-store' }, 5000);
       if (!r.ok) return { ok: false, r: `配信サーバーがエラーを返しました（HTTP ${r.status}）。配信が止まっているか、配信場所が変わっています。` };
       const txt = (await r.text()).slice(0, 200000);
       if (!txt.includes('#EXTM3U')) return { ok: false, r: '配信先が動画の再生リスト（HLS）ではない内容を返しました。配信が終了しているか、別のページに置き換わっています。' };
-      if (txt.includes('#EXT-X-STREAM-INF')) {
-        const v = firstVariant(txt, r.url || url);
-        if (v) {
-          try {
-            const r2 = await tfetch(v, { cache: 'no-store' }, 9000);
-            if (!r2.ok) return { ok: false, r: `再生リストはありますが、中の映像リストが見つかりません（HTTP ${r2.status}）。配信が止まっています。` };
-            const t2 = await r2.text();
-            if (!t2.includes('#EXTINF') && !t2.includes('#EXT-X-STREAM-INF') && !t2.includes('#EXT-X-PART')) return { ok: false, r: '再生リストの中に映像がありません（配信休止中）。' };
-          } catch (e) {
-            if (e instanceof TimeoutErr) return { ok: false, r: '映像リストの読み込みが9秒以内に終わりませんでした（配信サーバーが停止中か非常に遅い）。' };
-            return videoProbe(url);
-          }
-        }
-      } else if (!txt.includes('#EXTINF')) {
-        return { ok: false, r: '再生リストの中に映像がありません（配信休止中）。' };
-      }
+      if (!txt.includes('#EXT-X-STREAM-INF') && !txt.includes('#EXTINF')) return { ok: false, r: '再生リストの中に映像がありません（配信休止中）。' };
       return { ok: true };
     } catch (e) {
-      if (e instanceof TimeoutErr) return { ok: false, r: '配信サーバーが9秒以内に応答しませんでした（停止中か非常に遅い）。' };
+      if (e instanceof TimeoutErr) return { ok: false, r: '配信サーバーが5秒以内に応答しませんでした（停止中か非常に遅い）。' };
       let reachable = false;
-      try { await tfetch(url, { mode: 'no-cors', cache: 'no-store' }, 9000); reachable = true; } catch {}
+      try { await tfetch(url, { mode: 'no-cors', cache: 'no-store' }, 4000); reachable = true; } catch {}
       if (!reachable) return { ok: false, r: '配信サーバーに接続できません（停止中、存在しない、またはこの地域からの接続を拒否しています）。' };
       return videoProbe(url);
     }
@@ -189,7 +176,7 @@
         if (done) return; done = true; clearTimeout(t);
         v.removeAttribute('src'); try { v.load(); } catch {} v.remove(); resolve(res);
       };
-      const t = setTimeout(() => end({ ok: false, r: '15秒待っても映像が始まりませんでした（配信停止中か非常に遅い）。' }), 15000);
+      const t = setTimeout(() => end({ ok: false, r: '10秒待っても映像が始まりませんでした（配信停止中か非常に遅い）。' }), 10000);
       v.addEventListener('loadedmetadata', () => end({ ok: true }));
       v.addEventListener('playing', () => end({ ok: true }));
       v.addEventListener('error', () => end({ ok: false, r: '試しに再生したところ失敗しました：' + (MEDIA_ERR[v.error && v.error.code] || '原因不明のエラー') + '。' }));
@@ -200,11 +187,11 @@
   }
 
   const inflight = new Map();
-  function check(ch) {
+  function check(ch, force) {
     const c = probeCache[ch.url];
-    if (c) return Promise.resolve(c);
+    if (c && !force) return Promise.resolve(c);
     if (inflight.has(ch.url)) return inflight.get(ch.url);
-    const p = fetchSlot(() => probe(ch.url)).then(res => {
+    const p = probe(ch.url).catch(e => ({ ok: false, r: '確認中にエラー：' + ((e && e.message) || e) })).then(res => {
       const rec = { ok: !!res.ok, r: res.r || '', t: Date.now() };
       probeCache[ch.url] = rec; saveProbe(); inflight.delete(ch.url);
       if (!rec.ok) scheduleReasons();
@@ -243,7 +230,7 @@
     const items = favs.map(f => chByUrl.get(f.url)).filter(Boolean).filter(ch => !failReason(ch));
     $('favList').innerHTML = items.map(ch => chItem(ch, countryJa(ch.countries[0]) + (ch.quality ? ' · ' + ch.quality : ''))).join('');
     $('favEmpty').hidden = items.length > 0;
-    for (const ch of items) if (!probeCache[ch.url]) check(ch).then(() => { if (failReason(ch)) renderFavs(); });
+    for (const ch of items) if (isStale(probeCache[ch.url]) && !inflight.has(ch.url)) check(ch, true).then(() => { if (failReason(ch)) renderFavs(); });
   }
   function toggleFav(ch) {
     const i = favs.findIndex(f => f.url === ch.url);
@@ -262,11 +249,17 @@
     if (location.hash !== '#c') history.pushState({ c: key }, '', '#c');
     window.scrollTo(0, 0);
     renderChannels();
-    const todo = c.cands.filter(ch => !probeCache[ch.url]);
-    for (const ch of todo) {
-      if (gen !== openGen) break;
-      fetchSlot(async () => { if (gen !== openGen) return; await check(ch); }).then(() => { if (gen === openGen) renderChannelsSoon(); });
-    }
+    // まだ確認していない局を先に、前回の結果が古い局はその後に（古い結果でも先に一覧に出しておく）
+    const queue = [...c.cands.filter(ch => !probeCache[ch.url] && !runtimeFail[ch.url]),
+                   ...c.cands.filter(ch => probeCache[ch.url] && isStale(probeCache[ch.url]) && !runtimeFail[ch.url])];
+    const worker = async () => {
+      while (gen === openGen && queue.length) {
+        const ch = queue.shift();
+        await check(ch, true);
+        if (gen === openGen) renderChannelsSoon();
+      }
+    };
+    for (let i = 0; i < Math.min(WORKERS, queue.length); i++) worker();
   }
   let rcTimer = 0;
   const renderChannelsSoon = () => { if (!rcTimer) rcTimer = setTimeout(() => { rcTimer = 0; renderChannels(); }, 250); };
@@ -278,7 +271,7 @@
     $('cvBar').style.width = (total ? done / total * 100 : 100) + '%';
     $('cvProgress').hidden = done >= total;
     $('cvInfo').textContent = done < total
-      ? `見れるか確認中… ${done}/${total}（見れた局から順に出ます）`
+      ? `見れる局 ${ok.length}局（確認中 ${done}/${total}。見れた局から順に足していきます）`
       : `見れる局 ${ok.length}局。見れない ${total - ok.length + c.excluded.length}局の理由は下に出ています。`;
     $('chList').innerHTML = ok.map(ch => chItem(ch, subText(ch))).join('') || (done >= total ? '<p class="muted">今この国で見られる局はありません。</p>' : '');
   }
@@ -687,7 +680,6 @@
         for (const u of d.byUrl.keys()) if (!chByUrl.has(u)) added++;
         for (const u of chByUrl.keys()) if (!d.byUrl.has(u)) removed++;
         save(DATAINFO_KEY, { added, removed, at: saved }); }
-      probeCache = {}; save(PROBE_KEY, probeCache);
       for (const k in runtimeFail) delete runtimeFail[k];
       if ('serviceWorker' in navigator) {
         try {
