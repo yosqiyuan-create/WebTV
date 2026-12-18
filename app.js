@@ -1,12 +1,33 @@
-/* Web TV by Urushihara v1.0.2
+/* Web TV by Urushihara v1.0.4
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.2';
+  const VERSION = '1.0.4';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
   ];
+  const CAT_SOURCES = [
+    'https://iptv-org.github.io/iptv/index.category.m3u',
+    'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.category.m3u'
+  ];
+  const GENRES = [
+    { id: 'drama', ja: 'ドラマ', cats: ['Series'] },
+    { id: 'movie', ja: '映画', cats: ['Movies'] },
+    { id: 'sports', ja: 'スポーツ', cats: ['Sports'] },
+    { id: 'music', ja: '音楽', cats: ['Music'] },
+    { id: 'variety', ja: 'バラエティ', cats: ['Entertainment', 'Comedy'] }
+  ];
+  // 大人向けは他の分類と分けて扱う（国の一覧・他のジャンルには出さない）
+  const ADULT = { id: 'adult', ja: '大人向け', cats: ['XXX', 'Adult'] };
+  const ADULT_SOURCES = ['https://iptv-org.github.io/iptv/categories/xxx.m3u', 'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/categories/xxx.m3u'];
+  const AGE_KEY = 'webtv-age18-v1';
+  const ALL_GENRES = [...GENRES, ADULT];
+  const CAT_TO_GENRE = {}; for (const g of ALL_GENRES) for (const c of g.cats) CAT_TO_GENRE[c] = g.id;
+  const genreJa = id => (ALL_GENRES.find(g => g.id === id) || { ja: id }).ja;
+  const isAdult = ch => ch.genres.has('adult');
+  const CAT_KEY = './__webtv_category.m3u';
+  const SUB_PREF_KEY = 'webtv-sub-v1';
   const DATA_CACHE = 'webtv-data';
   const DATA_KEY = './__webtv_index.m3u';
   const PROBE_KEY = 'webtv-probe-v1';
@@ -85,7 +106,7 @@
         if (reason) { c.excluded.push({ name: title + (quality ? ` (${quality})` : ''), url, reason }); continue; }
         let ch = byUrl.get(url);
         if (!ch) {
-          ch = { i: list.length, url, name: title, logo: info.attrs['tvg-logo'] || '', quality, part: labels.includes('Not 24/7'), countries: [] };
+          ch = { i: list.length, url, name: title, logo: info.attrs['tvg-logo'] || '', quality, part: labels.includes('Not 24/7'), countries: [], genres: new Set() };
           byUrl.set(url, ch); list.push(ch);
         }
         if (!ch.countries.includes(c.key)) { ch.countries.push(c.key); c.cands.push(ch); }
@@ -95,6 +116,18 @@
     const arr = [...map.values()];
     arr.sort((a, b) => (a.special - b.special) || a.ja.localeCompare(b.ja, 'ja'));
     return { countries: arr, chs: list, byUrl };
+  }
+
+  function parseGenres(text) {
+    const map = new Map(); let gs = null;
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim(); if (!line) continue;
+      if (line.startsWith('#EXTINF')) { const m = line.match(/group-title="([^"]*)"/); gs = m ? m[1].split(';').map(x => CAT_TO_GENRE[x.trim()]).filter(Boolean) : []; continue; }
+      if (line.startsWith('#')) continue;
+      if (gs && gs.length) { let set = map.get(line); if (!set) map.set(line, set = new Set()); gs.forEach(g => set.add(g)); }
+      gs = null;
+    }
+    return map;
   }
 
   function makeCountry(g) {
@@ -154,6 +187,7 @@
       const txt = (await r.text()).slice(0, 200000);
       if (!txt.includes('#EXTM3U')) return { ok: false, r: '配信先が動画の再生リスト（HLS）ではない内容を返しました。配信が終了しているか、別のページに置き換わっています。' };
       if (!txt.includes('#EXT-X-STREAM-INF') && !txt.includes('#EXTINF')) return { ok: false, r: '再生リストの中に映像がありません（配信休止中）。' };
+      if (/TYPE=SUBTITLES|TYPE=CLOSED-CAPTIONS|CLOSED-CAPTIONS="/.test(txt)) return { ok: true, sub: true };
       return { ok: true };
     } catch (e) {
       if (e instanceof TimeoutErr) return { ok: false, r: '配信サーバーが5秒以内に応答しませんでした（停止中か非常に遅い）。' };
@@ -193,6 +227,7 @@
     if (inflight.has(ch.url)) return inflight.get(ch.url);
     const p = probe(ch.url).catch(e => ({ ok: false, r: '確認中にエラー：' + ((e && e.message) || e) })).then(res => {
       const rec = { ok: !!res.ok, r: res.r || '', t: Date.now() };
+      if (res.sub) rec.sub = 1;
       probeCache[ch.url] = rec; saveProbe(); inflight.delete(ch.url);
       if (!rec.ok) scheduleReasons();
       return rec;
@@ -220,9 +255,9 @@
     const fav = favs.some(f => f.url === ch.url);
     const logo = ch.logo ? `<img class="logo" src="${esc(ch.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<span class="logo"></span>';
     const playing = current && current.url === ch.url ? ' playing' : '';
-    return `<div class="ch${playing}"><button type="button" class="play" data-play="${ch.i}">${logo}<span><span class="nm">${esc(ch.name)}</span><span class="sub">${esc(sub)}</span></span></button><button type="button" class="icon" data-fav="${ch.i}" aria-label="お気に入り">${fav ? '★' : '☆'}</button></div>`;
+    return `<div class="ch${playing}"><button type="button" class="play" data-play="${ch.i}">${logo}<span><span class="nm">${esc(ch.name)}${probeCache[ch.url] && probeCache[ch.url].sub ? '<span class="badge">字幕</span>' : ''}</span><span class="sub">${esc(sub)}</span></span></button><button type="button" class="icon" data-fav="${ch.i}" aria-label="お気に入り">${fav ? '★' : '☆'}</button></div>`;
   }
-  const subText = ch => [ch.quality, ch.part ? '放送時間限定あり' : ''].filter(Boolean).join(' · ') || 'ライブ';
+  const subText = ch => [[...ch.genres].map(genreJa).join('・'), ch.quality, ch.part ? '放送時間限定あり' : ''].filter(Boolean).join(' · ') || 'ライブ';
   const countryJa = key => (countries.find(c => c.key === key) || { ja: key }).ja;
 
   // ---------- お気に入り ----------
@@ -239,19 +274,39 @@
     renderFavs(); if (openKey) renderChannels(); updateFavNow();
   }
 
-  // ---------- 画面: 国の局一覧 ----------
-  let openKey = null, openGen = 0;
-  function openCountry(key) {
-    const c = countries.find(x => x.key === key); if (!c) return;
+  // ---------- 画面: 国の局一覧 / ジャンルの局一覧 ----------
+  // openKey: 'c:<国>' または 'g:<ジャンル>'。国の画面では cvGenre でジャンルを絞れる
+  let openKey = null, openGen = 0, cvGenre = '';
+  function viewChannels() {
+    if (!openKey) return [];
+    const [t, k] = [openKey.slice(0, 1), openKey.slice(2)];
+    if (t === 'c') { const c = countries.find(x => x.key === k); return c ? c.cands.filter(ch => !cvGenre || ch.genres.has(cvGenre)) : []; }
+    if (k === 'adult') return localStorage.getItem(AGE_KEY) === '1' ? chs.filter(isAdult) : [];
+    return chs.filter(ch => ch.genres.has(k) && !isAdult(ch));
+  }
+  function openCountry(key) { cvGenre = ''; openView('c:' + key); }
+  function openGenre(id) { openView('g:' + id); }
+  function openView(key) {
     openKey = key; const gen = ++openGen;
+    const t = key.slice(0, 1), k = key.slice(2);
     $('home').hidden = true; $('countryView').hidden = false;
-    $('cvTitle').textContent = `${c.flag} ${c.ja}`;
+    if (t === 'c') {
+      const c = countries.find(x => x.key === k); if (!c) return goHome();
+      $('cvTitle').textContent = `${c.flag} ${c.ja}`;
+      const has = GENRES.filter(g => c.cands.some(ch => ch.genres.has(g.id)));
+      $('cvChips').innerHTML = has.length ? [{ id: '', ja: 'すべて' }, ...has].map(g => `<button type="button" data-cg="${g.id}" class="${cvGenre === g.id ? 'on' : ''}">${esc(g.ja)}</button>`).join('') : '';
+    } else {
+      $('cvTitle').textContent = genreJa(k) + '（全部の国）';
+      if (k === 'adult') $('cvChips').innerHTML = '';
+      else $('cvChips').innerHTML = GENRES.map(g => `<button type="button" data-g="${g.id}" class="${k === g.id ? 'on' : ''}">${esc(g.ja)}</button>`).join('');
+    }
     if (location.hash !== '#c') history.pushState({ c: key }, '', '#c');
     window.scrollTo(0, 0);
     renderChannels();
     // まだ確認していない局を先に、前回の結果が古い局はその後に（古い結果でも先に一覧に出しておく）
-    const queue = [...c.cands.filter(ch => !probeCache[ch.url] && !runtimeFail[ch.url]),
-                   ...c.cands.filter(ch => probeCache[ch.url] && isStale(probeCache[ch.url]) && !runtimeFail[ch.url])];
+    const list = viewChannels();
+    const queue = [...list.filter(ch => !probeCache[ch.url] && !runtimeFail[ch.url]),
+                   ...list.filter(ch => probeCache[ch.url] && isStale(probeCache[ch.url]) && !runtimeFail[ch.url])];
     const worker = async () => {
       while (gen === openGen && queue.length) {
         const ch = queue.shift();
@@ -264,21 +319,55 @@
   let rcTimer = 0;
   const renderChannelsSoon = () => { if (!rcTimer) rcTimer = setTimeout(() => { rcTimer = 0; renderChannels(); }, 250); };
   function renderChannels() {
-    const c = countries.find(x => x.key === openKey); if (!c) return;
-    const total = c.cands.length;
-    const done = c.cands.filter(ch => probeCache[ch.url] || runtimeFail[ch.url]).length;
-    const ok = c.cands.filter(isOk).sort((a, b) => a.name.localeCompare(b.name));
+    if (!openKey) return;
+    const isGenre = openKey.startsWith('g:');
+    const list = viewChannels();
+    const total = list.length;
+    const done = list.filter(ch => probeCache[ch.url] || runtimeFail[ch.url]).length;
+    const ok = list.filter(isOk);
+    let excluded = 0;
+    if (!isGenre && !cvGenre) { const c = countries.find(x => x.key === openKey.slice(2)); excluded = c ? c.excluded.length : 0; }
     $('cvBar').style.width = (total ? done / total * 100 : 100) + '%';
     $('cvProgress').hidden = done >= total;
     $('cvInfo').textContent = done < total
       ? `見れる局 ${ok.length}局（確認中 ${done}/${total}。見れた局から順に足していきます）`
-      : `見れる局 ${ok.length}局。見れない ${total - ok.length + c.excluded.length}局の理由は下に出ています。`;
-    $('chList').innerHTML = ok.map(ch => chItem(ch, subText(ch))).join('') || (done >= total ? '<p class="muted">今この国で見られる局はありません。</p>' : '');
+      : `見れる局 ${ok.length}局。見れない ${total - ok.length + excluded}局の理由は下に出ています。`;
+    let html;
+    if (isGenre) {
+      // ジャンルでも国ごとに分けて出す
+      const by = new Map();
+      for (const ch of ok) { const k = ch.countries[0]; if (!by.has(k)) by.set(k, []); by.get(k).push(ch); }
+      const keys = [...by.keys()].sort((a, b) => countryJa(a).localeCompare(countryJa(b), 'ja'));
+      html = keys.map(k => { const c = countries.find(x => x.key === k) || { flag: '', ja: k };
+        return `<div class="ghead">${esc(c.flag)} ${esc(c.ja)}</div>` + by.get(k).sort((a, b) => a.name.localeCompare(b.name)).map(ch => chItem(ch, subText(ch))).join(''); }).join('');
+    } else {
+      html = ok.sort((a, b) => a.name.localeCompare(b.name)).map(ch => chItem(ch, subText(ch))).join('');
+    }
+    $('chList').innerHTML = html || (done >= total ? '<p class="muted">今ここで見られる局はありません。</p>' : '');
+  }
+  function renderGenres() {
+    renderAdult();
+    $('genreList').innerHTML = GENRES.map(g => {
+      const list = chs.filter(ch => ch.genres.has(g.id) && !isAdult(ch));
+      const okN = list.filter(isOk).length;
+      const known = list.filter(ch => probeCache[ch.url] || runtimeFail[ch.url]).length;
+      const cnt = known ? `見れる${okN}局${known < list.length ? '〜' : ''}` : `候補${list.length}`;
+      return `<button type="button" data-g="${g.id}">${esc(g.ja)}<span class="cnt">${cnt}</span></button>`;
+    }).join('');
+  }
+  function renderAdult() {
+    const list = chs.filter(isAdult);
+    const okAge = localStorage.getItem(AGE_KEY) === '1';
+    const okN = list.filter(isOk).length, known = list.filter(ch => probeCache[ch.url] || runtimeFail[ch.url]).length;
+    $('adultBox').innerHTML = !okAge
+      ? `<p class="muted">18歳以上の方向けの局です。</p><button type="button" id="ageYes">18歳以上なので表示する</button>`
+      : `<button type="button" data-g="adult" class="adultbtn">大人向けの局を見る<span class="cnt">${list.length ? (known ? `見れる${okN}局${known < list.length ? '〜' : ''}` : `候補${list.length}`) : '今は公開データに無料の局がありません'}</span></button>` +
+        `<button type="button" id="ageNo" class="small">表示をやめる</button>`;
   }
   function goHome() {
     openKey = null; openGen++;
     $('countryView').hidden = true; $('home').hidden = false;
-    renderCountries(); renderFavs();
+    renderCountries(); renderGenres(); renderFavs();
   }
 
   // ---------- 再生 ----------
@@ -299,6 +388,7 @@
     $('pcountry').textContent = ch.countries.map(countryJa).join('・') + (ch.quality ? ' · ' + ch.quality : '');
     updateFavNow();
     vmsg('読み込み中…');
+    subSel = -1; $('subBtn').hidden = true;
     video.muted = false; video.volume = 1;
     const fail = why => {
       if (current !== ch) return;
@@ -312,7 +402,8 @@
     if (NATIVE_HLS) {
       video.src = ch.url;
     } else if (HLSJS) {
-      hls = new Hls({ enableWorker: true, lowLatencyMode: false });
+      hls = new Hls({ enableWorker: true, lowLatencyMode: false, renderTextTracksNatively: true, subtitleDisplay: false });
+      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => setTimeout(autoSub, 50));
       hls.on(Hls.Events.ERROR, (_, d) => {
         if (!d.fatal) return;
         const msg = d.type === 'networkError' ? (d.response && d.response.code ? `通信エラー（HTTP ${d.response.code}）` : '通信エラー（接続できないかCORS制限）') : d.type === 'mediaError' ? '映像データを再生できません' : '再生エラー';
@@ -340,7 +431,60 @@
     vmsg('この局は今見られません。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + runtimeFail[ch.url]);
     scheduleReasons(); refreshLists();
   });
-  function refreshLists() { if (openKey) renderChannels(); else { renderFavs(); renderCountries(); } }
+  // ---------- 字幕 ----------
+  // 選べる字幕：hls.js の字幕トラック（パソコン等）か、動画の textTracks（iPhone、放送字幕CC含む）
+  let subSel = -1;
+  function subOptions() {
+    if (hls && hls.subtitleTracks && hls.subtitleTracks.length) return hls.subtitleTracks.map((t, i) => ({ i, hls: true, label: t.name || t.lang || `字幕${i + 1}`, lang: t.lang || '' }));
+    const out = [];
+    for (let i = 0; i < video.textTracks.length; i++) {
+      const t = video.textTracks[i];
+      if (t.kind === 'subtitles' || t.kind === 'captions') out.push({ i, hls: false, label: t.label || t.language || `字幕${out.length + 1}`, lang: t.language || '' });
+    }
+    return out;
+  }
+  function applySub(idx) {
+    const opts = subOptions();
+    subSel = idx;
+    const o = opts[idx];
+    if (hls && hls.subtitleTracks && hls.subtitleTracks.length) { hls.subtitleDisplay = !!o; hls.subtitleTrack = o ? o.i : -1; }
+    else for (let i = 0; i < video.textTracks.length; i++) {
+      const t = video.textTracks[i];
+      if (t.kind !== 'subtitles' && t.kind !== 'captions') continue;
+      t.mode = o && o.i === i ? 'showing' : 'disabled';
+    }
+    updateSubBtn();
+  }
+  function updateSubBtn() {
+    const opts = subOptions(), b = $('subBtn');
+    b.hidden = !opts.length;
+    if (!opts.length) return;
+    if (current && probeCache[current.url] && !probeCache[current.url].sub) { probeCache[current.url].sub = 1; saveProbe(); }
+    const o = opts[subSel];
+    b.textContent = o ? '字幕：' + o.label : '字幕：オフ';
+    b.classList.toggle('on', !!o);
+  }
+  function cycleSub() {
+    const opts = subOptions(); if (!opts.length) return;
+    const next = subSel + 1 >= opts.length ? -1 : subSel + 1;
+    applySub(next);
+    save(SUB_PREF_KEY, next >= 0 ? (opts[next].lang || 'on') : '');
+  }
+  function autoSub() {
+    // 前に字幕をオンにしていたら、同じ言語（なければ日本語、最初の字幕）を自動で出す
+    const pref = load(SUB_PREF_KEY, ''); const opts = subOptions();
+    if (!opts.length) return updateSubBtn();
+    if (pref && subSel < 0) {
+      let idx = opts.findIndex(o => o.lang && o.lang === pref);
+      if (idx < 0) idx = opts.findIndex(o => /^(ja|jpn)/i.test(o.lang));
+      if (idx < 0) idx = 0;
+      applySub(idx);
+    } else updateSubBtn();
+  }
+  video.textTracks.addEventListener('addtrack', () => setTimeout(autoSub, 50));
+  video.textTracks.addEventListener('removetrack', updateSubBtn);
+
+  function refreshLists() { if (openKey) renderChannels(); else { renderFavs(); renderCountries(); renderGenres(); } }
   function closePlayer() { if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); }
   function updateFavNow() { $('favNow').textContent = current && favs.some(f => f.url === current.url) ? '★' : '☆'; }
   function fullscreen() {
@@ -362,7 +506,7 @@
     for (const c of countries) {
       const rows = [];
       for (const e of c.excluded) rows.push(`・${e.name}\n  理由：${e.reason}\n  URL：${e.url}`);
-      for (const ch of c.cands) {
+      for (const ch of [...c.cands, ...(c.adult || [])]) {
         const r = failReason(ch);
         if (r) rows.push(`・${ch.name}${ch.quality ? ` (${ch.quality})` : ''}\n  理由：${r}\n  URL：${ch.url}`);
       }
@@ -612,8 +756,20 @@
 
   // ---------- データ読み込み・更新 ----------
   async function fetchFresh() {
+    const c = await fetchList(SOURCES);
+    let g = null; try { g = await fetchList(CAT_SOURCES); } catch {}
+    let x = null;
+    for (const u of ADULT_SOURCES) { try { const r = await tfetch(u + '?t=' + Date.now(), { cache: 'no-store' }, 30000); if (r.ok) { x = await r.text(); break; } } catch {} }
+    if (x !== null && g) g += '\n' + x.replace(/group-title="[^"]*"/g, 'group-title="XXX"');
+    // 大人向けリストにだけある局は「国不明」として局リストにも入れる
+    if (x) { const have = new Set(c.split(/\r?\n/).filter(l => l && !l.startsWith('#')).map(l => l.trim()));
+      const lines = x.split(/\r?\n/); let block = [];
+      for (const l of lines) { if (l.startsWith('#EXTM3U')) continue; block.push(l); if (l.trim() && !l.startsWith('#')) { if (!have.has(l.trim())) c += '\n' + block.join('\n').replace(/group-title="[^"]*"/, 'group-title="Undefined"'); block = []; } } }
+    return { c, g };
+  }
+  async function fetchList(sources) {
     const errs = [];
-    for (const u of SOURCES) {
+    for (const u of sources) {
       try {
         const r = await tfetch(u + '?t=' + Date.now(), { cache: 'no-store' }, 60000);
         if (!r.ok) { errs.push(`${u} → HTTP ${r.status}`); continue; }
@@ -624,9 +780,13 @@
     }
     throw new Error('局リストを取得できませんでした。\n' + errs.join('\n'));
   }
-  async function storeData(text) {
+  async function storeData(d) {
     const now = Date.now();
-    try { const c = await caches.open(DATA_CACHE); await c.put(DATA_KEY, new Response(text, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } })); } catch {}
+    try {
+      const c = await caches.open(DATA_CACHE);
+      await c.put(DATA_KEY, new Response(d.c, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } }));
+      if (d.g) await c.put(CAT_KEY, new Response(d.g, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } }));
+    } catch {}
     return now;
   }
   let dataSaved = 0, autoBusy = false;
@@ -641,17 +801,28 @@
     } catch {} finally { autoBusy = false; }
   }
   async function readData() {
+    let text = null, saved = 0, g = null;
     try {
       const c = await caches.open(DATA_CACHE);
       const r = await c.match(DATA_KEY);
-      if (r) return { text: await r.text(), saved: +r.headers.get('x-saved') || 0 };
+      if (r) { text = await r.text(); saved = +r.headers.get('x-saved') || 0; }
+      const rg = await c.match(CAT_KEY);
+      if (rg) g = await rg.text();
     } catch {}
-    const r = await fetch('data/index.country.m3u');
-    if (!r.ok) throw new Error('同梱の局リストを読めません（HTTP ' + r.status + '）');
-    return { text: await r.text(), saved: 0 };
+    if (!text) {
+      const r = await fetch('data/index.country.m3u');
+      if (!r.ok) throw new Error('同梱の局リストを読めません（HTTP ' + r.status + '）');
+      text = await r.text();
+    }
+    if (!g) { try { const r = await fetch('data/index.category.m3u'); if (r.ok) g = await r.text(); } catch {} }
+    return { text: { c: text, g }, saved };
   }
-  function applyData(text, saved, fresh) {
-    const d = parseM3U(text);
+  let genreText = null;
+  function applyData(data, saved, fresh) {
+    const d = parseM3U(data.c);
+    if (data.g) genreText = data.g;
+    if (genreText) { const gm = parseGenres(genreText); for (const ch of d.chs) { const s2 = gm.get(ch.url); if (s2) ch.genres = s2; } }
+    for (const c of d.countries) { c.adult = c.cands.filter(isAdult); c.cands = c.cands.filter(ch => !isAdult(ch)); }
     const info = load(DATAINFO_KEY, {});
     if (fresh && chByUrl.size) {
       let added = 0, removed = 0;
@@ -665,7 +836,7 @@
       (info.at === saved && saved && info.added != null ? `・前回から新しく増えた局 ${info.added}局 / なくなった局 ${info.removed}局` : '') +
       '。6時間ごとに自動で最新にし、見れなかった局も6時間ごとに確認し直します。';
     countries = d.countries; chs = d.chs; chByUrl = d.byUrl;
-    renderCountries(); renderFavs(); renderReasons();
+    renderCountries(); renderGenres(); renderFavs(); renderReasons();
     if (openKey) renderChannels();
   }
 
@@ -676,7 +847,7 @@
     try {
       const text = await fetchFresh();
       const saved = await storeData(text);
-      { const d = parseM3U(text); let added = 0, removed = 0;
+      { const d = parseM3U(text.c); let added = 0, removed = 0;
         for (const u of d.byUrl.keys()) if (!chByUrl.has(u)) added++;
         for (const u of chByUrl.keys()) if (!d.byUrl.has(u)) removed++;
         save(DATAINFO_KEY, { added, removed, at: saved }); }
@@ -698,6 +869,8 @@
   document.addEventListener('click', e => {
     const t = e.target.closest('button'); if (!t) return;
     if (t.dataset.c) return openCountry(t.dataset.c);
+    if (t.dataset.g) return openKey && openKey.startsWith('g:') ? (history.replaceState({ c: 'g:' + t.dataset.g }, '', '#c'), openView('g:' + t.dataset.g)) : openGenre(t.dataset.g);
+    if (t.dataset.cg !== undefined) { cvGenre = t.dataset.cg; history.replaceState({ c: openKey }, '', '#c'); return openView(openKey); }
     if (t.dataset.play) { const ch = chs[+t.dataset.play]; if (ch) play(ch); return; }
     if (t.dataset.fav) { const ch = chs[+t.dataset.fav]; if (ch) toggleFav(ch); return; }
     if (t.dataset.save) return saveRecording(+t.dataset.save);
@@ -710,6 +883,9 @@
       case 'favNow': return current && toggleFav(current);
       case 'copyBtn': return copyReasons();
       case 'recBtn': return rec ? stopRec() : startRec();
+      case 'subBtn': return cycleSub();
+      case 'ageYes': try { localStorage.setItem(AGE_KEY, '1'); } catch {} return renderAdult();
+      case 'ageNo': try { localStorage.removeItem(AGE_KEY); } catch {} return renderAdult();
     }
   });
   $('search').addEventListener('input', renderCountries);

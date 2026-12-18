@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon-192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.2</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.4</span></span>
   </div>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
@@ -34,6 +34,7 @@
   <div class="pbar">
     <div class="pinfo"><b id="pname"></b><span id="pcountry"></span></div>
     <button id="favNow" class="icon" type="button" aria-label="お気に入り">☆</button>
+    <button id="subBtn" type="button" hidden>字幕：オフ</button>
     <button id="recBtn" class="rec" type="button">● 録画開始</button>
     <button id="fullBtn" type="button">全画面</button>
     <button id="closeBtn" type="button">閉じる</button>
@@ -60,9 +61,19 @@
     </section>
 
     <section>
+      <h2>ジャンルで探す</h2>
+      <div id="genreList" class="glist"></div>
+    </section>
+
+    <section>
       <h2>国を選ぶ</h2>
       <input id="search" type="search" placeholder="国名で探す（例：アメリカ、韓国、France）" autocomplete="off">
       <div id="countryList" class="clist"></div>
+    </section>
+
+    <section class="adult">
+      <h2>大人向け（18歳以上）</h2>
+      <div id="adultBox"></div>
     </section>
 
     <footer>局の一覧は iptv-org（無料・公開データ）を使っています。有料API・ポイント制は使っていません。</footer>
@@ -71,9 +82,10 @@
   <!-- 国の画面 -->
   <div id="countryView" hidden>
     <div class="cv-head">
-      <button id="backBtn" type="button">← 国一覧</button>
+      <button id="backBtn" type="button">← 戻る</button>
       <h2 id="cvTitle"></h2>
     </div>
+    <div id="cvChips" class="chips"></div>
     <div id="cvProgress" class="progress"><div id="cvBar"></div></div>
     <p id="cvInfo" class="muted"></p>
     <div id="chList" class="chlist"></div>
