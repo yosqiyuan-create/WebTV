@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.4
+/* Web TV by Urushihara v1.0.6
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.4';
+  const VERSION = '1.0.6';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -12,6 +12,7 @@
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.category.m3u'
   ];
   const GENRES = [
+    { id: 'single', ja: '1番組の専門局', cats: [] },
     { id: 'drama', ja: 'ドラマ', cats: ['Series'] },
     { id: 'movie', ja: '映画', cats: ['Movies'] },
     { id: 'sports', ja: 'スポーツ', cats: ['Sports'] },
@@ -28,6 +29,8 @@
   const isAdult = ch => ch.genres.has('adult');
   const CAT_KEY = './__webtv_category.m3u';
   const SUB_PREF_KEY = 'webtv-sub-v1';
+  const SINGLE_KEY = './__webtv_single.json';
+  const FAST_BASE = 'https://raw.githubusercontent.com/matthuisman/i.mjh.nz/master/';
   const DATA_CACHE = 'webtv-data';
   const DATA_KEY = './__webtv_index.m3u';
   const PROBE_KEY = 'webtv-probe-v1';
@@ -257,7 +260,7 @@
     const playing = current && current.url === ch.url ? ' playing' : '';
     return `<div class="ch${playing}"><button type="button" class="play" data-play="${ch.i}">${logo}<span><span class="nm">${esc(ch.name)}${probeCache[ch.url] && probeCache[ch.url].sub ? '<span class="badge">字幕</span>' : ''}</span><span class="sub">${esc(sub)}</span></span></button><button type="button" class="icon" data-fav="${ch.i}" aria-label="お気に入り">${fav ? '★' : '☆'}</button></div>`;
   }
-  const subText = ch => [[...ch.genres].map(genreJa).join('・'), ch.quality, ch.part ? '放送時間限定あり' : ''].filter(Boolean).join(' · ') || 'ライブ';
+  const subText = ch => [ch.show ? '専門：' + ch.show : '', ch.via || '', [...ch.genres].filter(g => g !== 'single' || !ch.show).map(genreJa).join('・'), ch.quality, ch.part ? '放送時間限定あり' : ''].filter(Boolean).join(' · ') || 'ライブ';
   const countryJa = key => (countries.find(c => c.key === key) || { ja: key }).ja;
 
   // ---------- お気に入り ----------
@@ -277,16 +280,22 @@
   // ---------- 画面: 国の局一覧 / ジャンルの局一覧 ----------
   // openKey: 'c:<国>' または 'g:<ジャンル>'。国の画面では cvGenre でジャンルを絞れる
   let openKey = null, openGen = 0, cvGenre = '';
+  let cvQuery = '';
+  const matchQ = (ch, q) => !q || ch.name.toLowerCase().includes(q) || (ch.show || '').toLowerCase().includes(q);
   function viewChannels() {
     if (!openKey) return [];
+    return viewAll().filter(ch => matchQ(ch, cvQuery));
+  }
+  function viewAll() {
     const [t, k] = [openKey.slice(0, 1), openKey.slice(2)];
     if (t === 'c') { const c = countries.find(x => x.key === k); return c ? c.cands.filter(ch => !cvGenre || ch.genres.has(cvGenre)) : []; }
     if (k === 'adult') return localStorage.getItem(AGE_KEY) === '1' ? chs.filter(isAdult) : [];
     return chs.filter(ch => ch.genres.has(k) && !isAdult(ch));
   }
-  function openCountry(key) { cvGenre = ''; openView('c:' + key); }
-  function openGenre(id) { openView('g:' + id); }
-  function openView(key) {
+  function openCountry(key) { cvGenre = ''; setQ(''); openView('c:' + key); }
+  function setQ(q) { cvQuery = q.trim().toLowerCase(); $('cvSearch').value = q; }
+  function openGenre(id, q) { setQ(q || ''); openView('g:' + id); }
+  function openView(key, keepScroll) {
     openKey = key; const gen = ++openGen;
     const t = key.slice(0, 1), k = key.slice(2);
     $('home').hidden = true; $('countryView').hidden = false;
@@ -301,7 +310,7 @@
       else $('cvChips').innerHTML = GENRES.map(g => `<button type="button" data-g="${g.id}" class="${k === g.id ? 'on' : ''}">${esc(g.ja)}</button>`).join('');
     }
     if (location.hash !== '#c') history.pushState({ c: key }, '', '#c');
-    window.scrollTo(0, 0);
+    if (!keepScroll) window.scrollTo(0, 0);
     renderChannels();
     // まだ確認していない局を先に、前回の結果が古い局はその後に（古い結果でも先に一覧に出しておく）
     const list = viewChannels();
@@ -388,7 +397,7 @@
     $('pcountry').textContent = ch.countries.map(countryJa).join('・') + (ch.quality ? ' · ' + ch.quality : '');
     updateFavNow();
     vmsg('読み込み中…');
-    subSel = -1; $('subBtn').hidden = true;
+    subSel = -1; $('subBtn').hidden = true; trReset();
     video.muted = false; video.volume = 1;
     const fail = why => {
       if (current !== ch) return;
@@ -484,16 +493,124 @@
   video.textTracks.addEventListener('addtrack', () => setTimeout(autoSub, 50));
   video.textTracks.addEventListener('removetrack', updateSubBtn);
 
+  // ---------- 同時翻訳（字幕の文字を日本語にして映像の上に出す。無料・キー不要） ----------
+  const TR_KEY = 'webtv-tr-v1';
+  let trOn = load(TR_KEY, false), trTrack = null, trSeq = 0, trNoteTimer = 0;
+  const trCache = new Map();
+  function trShow(text, note) {
+    const el = $('trText');
+    if (!text) { el.hidden = true; el.innerHTML = ''; return; }
+    el.className = 'trtext' + (note ? ' note' : '');
+    el.innerHTML = `<span>${esc(text)}</span>`; el.hidden = false;
+  }
+  // 字幕の切り替わりの知らせが来ない端末もあるので、0.4秒ごとにも確かめる
+  setInterval(() => { if (trOn && trTrack && !video.paused) onCue(); }, 400);
+  function trReset() {
+    trLast = null;
+    if (trTrack) { trTrack.removeEventListener('cuechange', onCue); trTrack = null; }
+    clearTimeout(trNoteTimer); trShow('');
+  }
+  function updateTrBtn() { const b = $('trBtn'); b.textContent = trOn ? '翻訳：オン' : '翻訳：オフ'; b.classList.toggle('on', trOn); }
+  function toggleTr() {
+    trOn = !trOn; save(TR_KEY, trOn); updateTrBtn();
+    if (trOn) trAttach(true); else { trReset(); if (subSel >= 0) applySub(subSel); }
+  }
+  function textTracksList() { const out = []; for (let i = 0; i < video.textTracks.length; i++) { const t = video.textTracks[i]; if (t.kind === 'subtitles' || t.kind === 'captions') out.push(t); } return out; }
+  function trAttach(userAction) {
+    if (!trOn || !current) return;
+    let list = textTracksList();
+    if (!list.length && hls && hls.subtitleTracks && hls.subtitleTracks.length) {
+      // パソコン等：字幕を読み込ませる（画面には出さず、翻訳だけ出す）
+      hls.subtitleDisplay = false; hls.subtitleTrack = subSel >= 0 ? subOptions()[subSel].i : 0;
+      list = textTracksList();
+    }
+    if (!list.length) {
+      if (userAction || !trNoteTimer) { trShow('この局には字幕の文字データがないため翻訳できません。「字幕」の印がある局で使えます。', true); clearTimeout(trNoteTimer); trNoteTimer = setTimeout(() => trShow(''), 6000); }
+      return;
+    }
+    // 自分で選んだ字幕があればそれを、なければ日本語以外の最初の字幕を訳す
+    const sel = subSel >= 0 ? list.find(t => t.mode === 'showing') : null;
+    const t = sel || list.find(x => !/^(ja|jpn)/i.test(x.language)) || list[0];
+    if (trTrack === t) return;
+    trReset();
+    trTrack = t;
+    for (const x of list) if (x !== t && x.mode === 'showing') x.mode = 'disabled';
+    t.mode = 'hidden';                  // 元の字幕は隠し、日本語だけを出す
+    if (hls && hls.subtitleTracks && hls.subtitleTracks.length) hls.subtitleDisplay = false;
+    t.addEventListener('cuechange', onCue);
+    trShow('翻訳の準備ができました。字幕が出ると日本語で表示します。', true);
+    clearTimeout(trNoteTimer); trNoteTimer = setTimeout(() => { if (trTrack === t && $('trText').classList.contains('note')) trShow(''); }, 4000);
+    onCue();
+  }
+  let trLast = null;
+  function onCue() {
+    if (!trTrack || !trOn) return;
+    const cues = trTrack.activeCues ? [...trTrack.activeCues] : [];
+    const raw = cues.map(c => (c.text || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')).join('\n').trim();
+    if (raw === trLast) return;
+    trLast = raw;
+    if (!raw) { if (!$('trText').classList.contains('note')) trShow(''); return; }
+    const seq = ++trSeq;
+    translate(raw, trTrack.language).then(ja => { if (seq === trSeq && trOn) trShow(ja); }).catch(() => { if (seq === trSeq && trOn) trShow(raw); });
+  }
+  async function translate(text, lang) {
+    if (/^(ja|jpn)/i.test(lang || '') || /[\u3040-\u30ff]/.test(text)) return text;
+    const key = text;
+    if (trCache.has(key)) return trCache.get(key);
+    let out = null;
+    // 1) Chrome等の端末内翻訳（無料・オフライン）
+    try {
+      // 端末に翻訳データが既にある時だけ使う（無ければダウンロード待ちで止まるため使わない）
+      if (window.Translator && lang && Translator.availability) {
+        const opt = { sourceLanguage: lang.slice(0, 2), targetLanguage: 'ja' };
+        const av = await Promise.race([Translator.availability(opt), new Promise(r => setTimeout(() => r('timeout'), 1500))]);
+        if (av === 'available') {
+          const tr = await Promise.race([Translator.create(opt), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]);
+          out = await Promise.race([tr.translate(text), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]);
+        }
+      }
+    } catch {}
+    // 2) Google翻訳の無料の公開窓口（キー・登録不要）
+    if (!out) {
+      try {
+        const r = await tfetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ja&dt=t&q=' + encodeURIComponent(text), {}, 6000);
+        if (r.ok) { const j = await r.json(); out = (j[0] || []).map(x => x[0]).join(''); }
+      } catch {}
+    }
+    // 3) MyMemory の無料窓口（予備）
+    if (!out) {
+      try {
+        const src = (lang || 'en').slice(0, 2);
+        const r = await tfetch('https://api.mymemory.translated.net/get?langpair=' + encodeURIComponent(src + '|ja') + '&q=' + encodeURIComponent(text.slice(0, 480)), {}, 6000);
+        if (r.ok) { const j = await r.json(); out = j.responseData && j.responseData.translatedText; }
+      } catch {}
+    }
+    if (!out) throw new Error('翻訳できませんでした');
+    if (trCache.size > 500) trCache.delete(trCache.keys().next().value);
+    trCache.set(key, out);
+    return out;
+  }
+  video.textTracks.addEventListener('addtrack', () => setTimeout(() => trAttach(false), 120));
+  video.addEventListener('playing', () => setTimeout(() => trAttach(false), 300));
+  updateTrBtn();
+
   function refreshLists() { if (openKey) renderChannels(); else { renderFavs(); renderCountries(); renderGenres(); } }
-  function closePlayer() { if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); }
+  function closePlayer() { setPseudoFs(false); trReset(); if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); }
   function updateFavNow() { $('favNow').textContent = current && favs.some(f => f.url === current.url) ? '★' : '☆'; }
+  function setPseudoFs(on) {
+    document.body.classList.toggle('pseudofs', on);
+    $('fsExit').hidden = !on;
+    if (on) { try { screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {}); } catch {} }
+  }
   function fullscreen() {
     const w = $('vwrap');
     try {
+      if (document.body.classList.contains('pseudofs')) return setPseudoFs(false);
       if (document.fullscreenElement || document.webkitFullscreenElement) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
       if (w.requestFullscreen && document.fullscreenEnabled) { w.requestFullscreen().then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {})).catch(() => video.webkitEnterFullscreen && video.webkitEnterFullscreen()); return; }
       if (w.webkitRequestFullscreen && document.webkitFullscreenEnabled) { w.webkitRequestFullscreen(); return; }
-      if (video.webkitEnterFullscreen) { video.webkitEnterFullscreen(); return; }
+      // iPhone：映像だけの全画面だと翻訳の文字が隠れるので、画面いっぱい表示にする
+      setPseudoFs(true); return;
     } catch (e) { showStatus('全画面にできませんでした：' + (e && e.message || e)); }
   }
 
@@ -765,7 +882,8 @@
     if (x) { const have = new Set(c.split(/\r?\n/).filter(l => l && !l.startsWith('#')).map(l => l.trim()));
       const lines = x.split(/\r?\n/); let block = [];
       for (const l of lines) { if (l.startsWith('#EXTM3U')) continue; block.push(l); if (l.trim() && !l.startsWith('#')) { if (!have.has(l.trim())) c += '\n' + block.join('\n').replace(/group-title="[^"]*"/, 'group-title="Undefined"'); block = []; } } }
-    return { c, g };
+    let sgl = null; try { sgl = await fetchSingles(); } catch {}
+    return { c, g, s: sgl };
   }
   async function fetchList(sources) {
     const errs = [];
@@ -786,6 +904,7 @@
       const c = await caches.open(DATA_CACHE);
       await c.put(DATA_KEY, new Response(d.c, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } }));
       if (d.g) await c.put(CAT_KEY, new Response(d.g, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } }));
+      if (d.s && d.s.length) await c.put(SINGLE_KEY, new Response(JSON.stringify(d.s), { headers: { 'content-type': 'application/json' } }));
     } catch {}
     return now;
   }
@@ -801,13 +920,15 @@
     } catch {} finally { autoBusy = false; }
   }
   async function readData() {
-    let text = null, saved = 0, g = null;
+    let text = null, saved = 0, g = null, sgl = null;
     try {
       const c = await caches.open(DATA_CACHE);
       const r = await c.match(DATA_KEY);
       if (r) { text = await r.text(); saved = +r.headers.get('x-saved') || 0; }
       const rg = await c.match(CAT_KEY);
       if (rg) g = await rg.text();
+      const rs = await c.match(SINGLE_KEY);
+      if (rs) sgl = await rs.json();
     } catch {}
     if (!text) {
       const r = await fetch('data/index.country.m3u');
@@ -815,13 +936,58 @@
       text = await r.text();
     }
     if (!g) { try { const r = await fetch('data/index.category.m3u'); if (r.ok) g = await r.text(); } catch {} }
-    return { text: { c: text, g }, saved };
+    if (!sgl) { try { const r = await fetch('data/single.json'); if (r.ok) sgl = await r.json(); } catch {} }
+    return { text: { c: text, g, s: sgl }, saved };
   }
-  let genreText = null;
+  let genreText = null, singleList = null;
+  // 1番組の専門局を局リストに合わせる（同じ局は印を付け、無い局は足す）
+  function integrateSingles(d, list) {
+    const N = WebTVSingle.norm;
+    const nameMap = new Map();
+    for (const e of list) nameMap.set(N(e.n.replace(/^pluto tv\s+/i, '')), e.s);
+    const byKey = new Map(d.countries.map(c => [c.key, c]));
+    let added = false;
+    for (const e of list) {
+      let ch = d.byUrl.get(e.u);
+      if (!ch) {
+        ch = { i: d.chs.length, url: e.u, name: e.n, logo: e.l || '', quality: '', part: false, countries: [], genres: new Set(), via: e.v };
+        d.byUrl.set(e.u, ch); d.chs.push(ch);
+        for (const cn of (e.c.length ? e.c : ['International'])) {
+          let c = byKey.get(cn);
+          if (!c) { c = makeCountry(cn); byKey.set(cn, c); d.countries.push(c); added = true; }
+          if (!ch.countries.includes(c.key)) { ch.countries.push(c.key); c.cands.push(ch); }
+        }
+      }
+      ch.genres.add('single'); ch.show = e.s;
+    }
+    for (const ch of d.chs) {
+      if (ch.show) continue;
+      const sh = nameMap.get(N(ch.name.replace(/^pluto tv\s+/i, '')));
+      if (sh) { ch.genres.add('single'); ch.show = sh; }
+    }
+    if (added) d.countries.sort((a, b) => (a.special - b.special) || a.ja.localeCompare(b.ja, 'ja'));
+  }
+  // 無料チャンネル（Pluto TV / Samsung TV Plus / Roku）の一覧と番組表を取り、専門局を見分け直す
+  async function fetchSingles() {
+    const src = {};
+    for (const s of WebTVSingle.SERVICES) {
+      try {
+        const r = await tfetch(FAST_BASE + s.key + '/.channels.json.gz?t=' + Date.now(), { cache: 'no-store' }, 60000);
+        if (!r.ok || !window.DecompressionStream) continue;
+        const txt = await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).text();
+        src[s.key] = JSON.parse(txt);
+      } catch {}
+    }
+    if (!Object.keys(src).length) return null;
+    const byCode = {}; for (const k in countryByName) { const c = countryByName[k]; byCode[c[0].toLowerCase()] = c[1]; }
+    return WebTVSingle.classify(src, r => byCode[r === 'uk' ? 'gb' : r] || null);
+  }
   function applyData(data, saved, fresh) {
     const d = parseM3U(data.c);
     if (data.g) genreText = data.g;
     if (genreText) { const gm = parseGenres(genreText); for (const ch of d.chs) { const s2 = gm.get(ch.url); if (s2) ch.genres = s2; } }
+    if (data.s) singleList = data.s;
+    if (singleList) integrateSingles(d, singleList);
     for (const c of d.countries) { c.adult = c.cands.filter(isAdult); c.cands = c.cands.filter(ch => !isAdult(ch)); }
     const info = load(DATAINFO_KEY, {});
     if (fresh && chByUrl.size) {
@@ -868,6 +1034,7 @@
   // ---------- 操作 ----------
   document.addEventListener('click', e => {
     const t = e.target.closest('button'); if (!t) return;
+    let r;
     if (t.dataset.c) return openCountry(t.dataset.c);
     if (t.dataset.g) return openKey && openKey.startsWith('g:') ? (history.replaceState({ c: 'g:' + t.dataset.g }, '', '#c'), openView('g:' + t.dataset.g)) : openGenre(t.dataset.g);
     if (t.dataset.cg !== undefined) { cvGenre = t.dataset.cg; history.replaceState({ c: openKey }, '', '#c'); return openView(openKey); }
@@ -883,12 +1050,30 @@
       case 'favNow': return current && toggleFav(current);
       case 'copyBtn': return copyReasons();
       case 'recBtn': return rec ? stopRec() : startRec();
-      case 'subBtn': return cycleSub();
+      case 'subBtn': r = cycleSub(); if (trOn) { trReset(); trAttach(false); } return r;
+      case 'trBtn': return toggleTr();
+      case 'fsExit': return setPseudoFs(false);
+      case 'showHitBtn': return openGenre('single', $('search').value);
       case 'ageYes': try { localStorage.setItem(AGE_KEY, '1'); } catch {} return renderAdult();
       case 'ageNo': try { localStorage.removeItem(AGE_KEY); } catch {} return renderAdult();
     }
   });
-  $('search').addEventListener('input', renderCountries);
+  $('search').addEventListener('input', () => { renderCountries(); renderShowHit(); });
+  let cvsTimer = 0;
+  $('cvSearch').addEventListener('input', e => {
+    cvQuery = e.target.value.trim().toLowerCase(); renderChannels();
+    // 絞り込んだ局から先に確認する
+    clearTimeout(cvsTimer); cvsTimer = setTimeout(() => { if (openKey) openView(openKey, true); }, 400);
+  });
+  // メイン画面の検索で番組名に当たったら、専門局へ飛べるボタンを出す
+  function renderShowHit() {
+    const q = $('search').value.trim();
+    const box = $('showHit');
+    if (q.length < 2) { box.innerHTML = ''; return; }
+    const ql = q.toLowerCase();
+    const n = chs.filter(ch => !isAdult(ch) && (ch.show || ch.genres.has('single')) && matchQ(ch, ql)).length;
+    box.innerHTML = n ? `<button type="button" id="showHitBtn" class="adultbtn">「${esc(q)}」の専門局を見る<span class="cnt">候補${n}局</span></button>` : '';
+  }
   window.addEventListener('popstate', () => { if (openKey) goHome(); });
   window.addEventListener('error', e => showStatus('エラー：' + (e.message || e)));
 

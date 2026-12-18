@@ -84,3 +84,16 @@ footer{margin-top:24px;font-size:13px;color:var(--mute)}
 .adultbtn{display:flex;flex-direction:column;align-items:flex-start;gap:2px;width:100%;padding:10px 14px;font-weight:700;margin-bottom:8px}
 .adultbtn .cnt{font-size:12px;font-weight:400;color:var(--mute)}
 button.small{min-height:36px;font-size:13px;color:var(--mute)}
+.cvsearch{margin-top:10px}
+#showHit .adultbtn{margin-bottom:10px}
+/* 同時翻訳の文字（映像の上に重ねる） */
+.trtext{position:absolute;left:4%;right:4%;bottom:14%;z-index:5;text-align:center;pointer-events:none}
+.trtext span{display:inline;padding:2px 8px;line-height:1.6;background:rgba(0,0,0,.72);color:#fff;font-size:clamp(15px,4.2vw,30px);font-weight:700;border-radius:6px;-webkit-box-decoration-break:clone;box-decoration-break:clone;white-space:pre-wrap}
+.trtext.note span{font-size:14px;font-weight:400;color:#ffd7d3}
+#trBtn.on{background:#24395a;border-color:#6aa8ff}
+.fsexit{position:absolute;top:calc(env(safe-area-inset-top) + 8px);right:calc(env(safe-area-inset-right) + 8px);z-index:6;background:rgba(0,0,0,.55);border:0;color:#fff;min-width:44px;font-size:20px}
+/* 画面いっぱい表示（iPhoneの「全画面」ボタン。翻訳の文字を映像の上に出したまま全画面にする） */
+body.pseudofs header,body.pseudofs main,body.pseudofs .pbar,body.pseudofs .recinfo{display:none}
+body.pseudofs .player{position:fixed;inset:0;z-index:50;border:0}
+body.pseudofs .vwrap{max-width:none;width:100vw;height:100vh;height:100dvh;aspect-ratio:auto}
+body.pseudofs{overflow:hidden}

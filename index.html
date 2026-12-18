@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon-192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.4</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.6</span></span>
   </div>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
@@ -30,11 +30,14 @@
     <video id="video" playsinline controls></video>
     <div id="vmsg" class="vmsg" hidden></div>
     <div id="recDot" class="recdot" hidden>● 録画中</div>
+    <div id="trText" class="trtext" hidden></div>
+    <button id="fsExit" class="fsexit" type="button" hidden aria-label="全画面を戻す">✕</button>
   </div>
   <div class="pbar">
     <div class="pinfo"><b id="pname"></b><span id="pcountry"></span></div>
     <button id="favNow" class="icon" type="button" aria-label="お気に入り">☆</button>
     <button id="subBtn" type="button" hidden>字幕：オフ</button>
+    <button id="trBtn" type="button">翻訳：オフ</button>
     <button id="recBtn" class="rec" type="button">● 録画開始</button>
     <button id="fullBtn" type="button">全画面</button>
     <button id="closeBtn" type="button">閉じる</button>
@@ -67,7 +70,8 @@
 
     <section>
       <h2>国を選ぶ</h2>
-      <input id="search" type="search" placeholder="国名で探す（例：アメリカ、韓国、France）" autocomplete="off">
+      <input id="search" type="search" placeholder="国名・番組名で探す（例：アメリカ、X-Files）" autocomplete="off">
+      <div id="showHit"></div>
       <div id="countryList" class="clist"></div>
     </section>
 
@@ -86,6 +90,7 @@
       <h2 id="cvTitle"></h2>
     </div>
     <div id="cvChips" class="chips"></div>
+    <input id="cvSearch" type="search" placeholder="局名・番組名で絞り込む" autocomplete="off" class="cvsearch">
     <div id="cvProgress" class="progress"><div id="cvBar"></div></div>
     <p id="cvInfo" class="muted"></p>
     <div id="chList" class="chlist"></div>
@@ -102,6 +107,7 @@
 
 <script src="vendor/hls.min.js"></script>
 <script src="vendor/mux.min.js"></script>
+<script src="single.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
