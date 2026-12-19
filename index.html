@@ -11,16 +11,16 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Web TV">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
-<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/appleicon.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon192.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <header>
   <div class="title">
-    <img src="icons/icon-192.png" alt="" width="36" height="36">
+    <img src="icons/icon192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.7</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.11</span></span>
   </div>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
@@ -37,7 +37,7 @@
     <div class="pinfo"><b id="pname"></b><span id="pcountry"></span></div>
     <button id="favNow" class="icon" type="button" aria-label="お気に入り">☆</button>
     <button id="subBtn" type="button" hidden>字幕：オフ</button>
-    <button id="trBtn" type="button">翻訳：オフ</button>
+    <button id="trBtn" type="button">日本語訳：オフ</button>
     <button id="recBtn" class="rec" type="button">● 録画開始</button>
     <button id="fullBtn" type="button">全画面</button>
     <button id="closeBtn" type="button">閉じる</button>
@@ -52,7 +52,7 @@
   <!-- メイン画面 -->
   <div id="home">
     <section>
-      <h2>お気に入り</h2>
+      <h2>★ お気に入り <button id="favView" type="button" class="small">星の局だけを一覧で見る</button></h2>
       <div id="favList" class="chlist"></div>
       <p id="favEmpty" class="muted">局の ☆ を押すとここに保存されます。</p>
     </section>
@@ -75,10 +75,6 @@
       <div id="countryList" class="clist"></div>
     </section>
 
-    <section class="adult">
-      <h2>大人向け（18歳以上）</h2>
-      <div id="adultBox"></div>
-    </section>
 
     <footer>局の一覧は iptv-org（無料・公開データ）を使っています。有料API・ポイント制は使っていません。</footer>
   </div>
@@ -96,6 +92,12 @@
     <div id="chList" class="chlist"></div>
   </div>
 
+    <section class="targets">
+      <h2>探した作品・局の結果</h2>
+      <p class="muted">頼まれた作品の専門局と局を、無料チャンネル（Pluto TV・Samsung TV Plus・Plex・Roku）と公開リスト（iptv-org）から探し、この端末で映像が出るか確認した結果です。全文は下の「見れない局の理由」にも入っています。</p>
+      <div id="targetList" class="tlist"></div>
+    </section>
+
     <section class="reasons">
       <h2>見れない局の理由 <span id="reasonCount" class="muted"></span></h2>
       <p class="muted">一覧に出していない局と、その理由の全文です。国を開くと、その国の確認結果がここに足されます。</p>
@@ -105,8 +107,8 @@
     </section>
 </main>
 
-<script src="vendor/hls.min.js"></script>
-<script src="vendor/mux.min.js"></script>
+<script src="vendor/hls.js"></script>
+<script src="vendor/mux.js"></script>
 <script src="single.js"></script>
 <script src="app.js"></script>
 </body>
