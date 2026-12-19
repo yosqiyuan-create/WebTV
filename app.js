@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.19
+/* Web TV by Urushihara v1.0.20
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.19';
+  const VERSION = '1.0.20';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -680,11 +680,17 @@
   // ---------- 再生 ----------
   let hls = null, current = null, playTimer = 0;
   function stopMedia() {
+    trReset();   // 前の局の字幕と理由はすぐ消す
     clearTimeout(playTimer);
     if (hls) { try { hls.destroy(); } catch {} hls = null; }
     video.pause(); video.removeAttribute('src'); try { video.load(); } catch {}
   }
-  function vmsg(t) { $('vmsg').textContent = t; $('vmsg').hidden = !t; }
+  // 再生の状態・エラーの理由は映像の上には出さず、映像の下に全文で出す（全文コピーできる）
+  function vmsg(t, isErr) {
+    $('vmsg').hidden = true;
+    $('pInfoText').textContent = t || ''; $('pInfo').hidden = !t;
+    $('pInfoCopy').hidden = !isErr;
+  }
   function play(ch) {
     if (rec && rec.ch !== ch) stopRec();
     stopMedia();
@@ -706,7 +712,7 @@
       probeCache[ch.url] = { ok: false, r: runtimeFail[ch.url], t: Date.now() }; saveProbe();
       removeCh(ch, runtimeFail[ch.url], false);
       stopMedia();
-      vmsg('この局は今見られません。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + runtimeFail[ch.url]);
+      vmsg('この局は今見られません。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + runtimeFail[ch.url], true);
       scheduleReasons(); refreshLists();
     };
     playTimer = setTimeout(() => fail('20秒待っても映像が始まりませんでした（配信停止中か非常に遅い）。'), 20000);
@@ -740,7 +746,7 @@
     probeCache[ch.url] = { ok: false, r: runtimeFail[ch.url], t: Date.now() }; saveProbe();
     removeCh(ch, runtimeFail[ch.url], false);
     stopMedia();
-    vmsg('この局は今見られません。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + runtimeFail[ch.url]);
+    vmsg('この局は今見られません。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + runtimeFail[ch.url], true);
     scheduleReasons(); refreshLists();
   });
   // ---------- 途中で止まる局の見張り ----------
@@ -751,7 +757,7 @@
     probeCache[ch.url] = { ok: false, r: why, t: Date.now() }; saveProbe();
     removeCh(ch, why, false);
     stopMedia();
-    vmsg('この局は途中で止まりました。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + why);
+    vmsg('この局は途中で止まりました。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + why, true);
     reasonsDirty = true; scheduleReasons(); refreshLists();
   }
   let wdLastT = -1, wdStill = 0, wdPlayed = 0;
@@ -839,11 +845,15 @@
   const trModelNoted = new Set();
   const trFail = {};   // 翻訳できない局 url -> 理由（全文をメイン画面に出す）
   let asrMod = null;
-  function trShow(text, note) {
+  // 映像の上に出すのは日本語字幕だけ。どんな時も8秒たったら必ず消す（出っ放しにしない）
+  let trHideTimer = 0;
+  function trShow(text) {
     const el = $('trText');
-    if (!text) { el.hidden = true; el.innerHTML = ''; return; }
-    el.className = 'trtext' + (note ? ' note' : '');
+    clearTimeout(trHideTimer);
+    if (!text || !trOn || !current) { el.hidden = true; el.innerHTML = ''; return; }
+    el.className = 'trtext';
     el.innerHTML = `<span>${esc(text)}</span>`; el.hidden = false;
+    trHideTimer = setTimeout(() => { el.hidden = true; el.innerHTML = ''; }, 8000);
   }
   // 字幕の表示：最低4秒、長い文は文字数に応じて最長8秒。次が来ても今の字幕は最低時間まで出し、順番待ちにする
   const capQ = []; let capCur = '', capAt = 0, capMin = 0, capTimer = 0;
@@ -873,17 +883,19 @@
   }
   function capReset() { capQ.length = 0; capCur = ''; clearTimeout(capTimer); trShow(''); }
   let noteTimer = 0;
+  // 日本語訳の案内（準備中など）は映像の下に出す。映像の上には出さない
   function trNote(msg) {
-    if (capCur) return;
-    trShow(msg, true); clearTimeout(noteTimer);
-    noteTimer = setTimeout(() => { if (!capCur && $('trText').classList.contains('note')) trShow(''); }, 6000);
+    if (!trOn || !current) return;
+    $('trNote').textContent = msg; $('trNote').hidden = !msg; clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => { $('trNote').hidden = true; $('trNote').textContent = ''; }, 8000);
   }
+  function trNoteClear() { clearTimeout(noteTimer); $('trNote').hidden = true; $('trNote').textContent = ''; }
   function trSetFail(ch, reason, soft) {
     if (!ch) return;
     trFail[ch.url] = reason; scheduleReasons();
     if (current === ch && trOn) {
-      // soft：字幕の翻訳だけ失敗した時。元の字幕は出したまま、理由は映像の下に全文で出す
-      if (!soft) { capReset(); trShow('日本語訳ができません：' + reason, true); }
+      // soft：字幕の翻訳だけ失敗した時。理由は映像の下に全文で出す
+      if (!soft) capReset();   // 理由は映像の上には出さず、下に全文で出す
       showTrInfo(ch);
     }
   }
@@ -892,6 +904,13 @@
     const r = ch && trFail[ch.url];
     $('trInfo').hidden = !(r && trOn && current === ch);
     if (r) $('trInfoText').textContent = `日本語訳ができない理由（${ch.name}）：${r}`;
+  }
+  async function copyText(t, btn) {
+    let ok = false;
+    try { await navigator.clipboard.writeText(t); ok = true; } catch {}
+    if (!ok) { try { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch {} }
+    btn.textContent = ok ? 'コピーしました' : 'コピーできませんでした';
+    setTimeout(() => { btn.textContent = '全文コピー'; }, 3000);
   }
   async function copyTrInfo() {
     const t = $('trInfoText').textContent; let ok = false;
@@ -905,7 +924,7 @@
   function trReset() {
     trLast = null; if (trWait > 0) clearInterval(trWait); trWait = 0;
     clearTimeout(cueTimer); clearTimeout(trRetryTimer); trRetryTimer = 0; trFullFails = 0;
-    $('trInfo').hidden = true;
+    $('trInfo').hidden = true; $('trInfoText').textContent = ''; trNoteClear();
     if (trTrack) { trTrack.removeEventListener('cuechange', onCue); trTrack = null; }
     if (asrMod) asrMod.stop();
     try { localStorage.removeItem('webtv-asr-loading'); } catch {}   // 自分で閉じた時は「落ちた」とみなさない
@@ -1063,18 +1082,13 @@
   }
   async function sendCue(raw, lang, ch, force) {
     if (current !== ch || !trOn) return;
-    // 訳が1.5秒たっても来ない時は、元の字幕をそのまま出しておき、訳せた所から日本語に変える
-    let shownRaw = false;
-    const late = setTimeout(() => { if (current === ch && trOn) { capPush(raw); shownRaw = true; } }, 1500);
+    // 映像の上には日本語字幕だけを出す（訳せなかった元の字幕は出さない）
     try {
       const ja = await translate(raw, lang, force);
-      clearTimeout(late);
       if (current === ch && trOn) { capPush(ja); trOk(ch); }
     } catch (e) {
-      clearTimeout(late);
       if (current !== ch || !trOn) return;
-      if (!shownRaw) capPush(raw);
-      if (e && e.cooling) { if (!trRetryTimer) scheduleTrRetry(ch, raw, e.wait || 5000); return; }   // 全部休ませ中：頼まずに元の字幕を出し、再挑戦を待つ
+      if (e && e.cooling) { if (!trRetryTimer) scheduleTrRetry(ch, raw, e.wait || 5000); return; }   // 全部休ませ中：頼まずに再挑戦を待つ
       trAllFailed(ch, raw, lang, e);
     }
   }
@@ -1083,11 +1097,11 @@
     if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); $('trInfo').hidden = true; }
   }
   // 全部の翻訳先が失敗した時：少し待ってから、最新の字幕で自動でもう一度試す（5→10→20→40→60秒）。
-  // 2回続けて全部失敗した時だけ、理由を全文で出す（映像と元の字幕は止めない）
+  // 2回続けて全部失敗した時だけ、理由を全文で出す（映像は止めない）
   function trAllFailed(ch, raw, lang, e) {
     trFullFails++;
     const wait = Math.min(60000, 5000 * Math.pow(2, trFullFails - 1));
-    if (trFullFails >= 2) trSetFail(ch, `翻訳先がすべてつながりませんでした。元の字幕をそのまま出し、${Math.round(wait / 1000)}秒後に自動でもう一度試します。\n${(e && e.message) || e}`, true);
+    if (trFullFails >= 2) trSetFail(ch, `翻訳先がすべてつながりませんでした。${Math.round(wait / 1000)}秒後に自動でもう一度試します。\n${(e && e.message) || e}`, true);
     scheduleTrRetry(ch, raw, wait);
   }
   function scheduleTrRetry(ch, raw, wait) {
@@ -1194,7 +1208,7 @@
   updateTrBtn();
 
   function refreshLists() { if (openKey) renderChannels(); else { renderFavs(); renderCountries(); renderGenres(); renderLangs(); } }
-  function closePlayer() { $('trInfo').hidden = true; setPseudoFs(false); trReset(); if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); restorePos(); if (reasonsDirty) scheduleReasons(); }
+  function closePlayer() { $('trInfo').hidden = true; vmsg(''); setPseudoFs(false); trReset(); if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); restorePos(); if (reasonsDirty) scheduleReasons(); }
   // 局を選んだ時の一覧の位置を覚え、閉じたら同じ位置（選んだ局が見える所）へ戻す
   let returnPos = null;
   function rememberPos(btn) {
@@ -1781,6 +1795,7 @@
       case 'trBtn': return toggleTr();
       case 'dropBtn': if (current) { const ch = current; removeCh(ch, '「見れないので外す」ボタンで外しました（止められた画面などで見られなかったため）。', true); scheduleReasons(); closePlayer(); } return;
       case 'trInfoCopy': return copyTrInfo();
+      case 'pInfoCopy': return copyText($('pInfoText').textContent, $('pInfoCopy'));
       case 'fsExit': return setPseudoFs(false);
       case 'showHitBtn': return openGenre('single', $('search').value);
       case 'favView': return openGenre('fav');

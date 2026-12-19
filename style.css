@@ -120,3 +120,6 @@ h2 .small{margin-left:8px;vertical-align:middle}
 .summary .sumtop{font-weight:700;font-size:15px}
 .summary details summary{cursor:pointer;margin:6px 0;color:var(--mute)}
 .glist button.more{font-size:13px;font-weight:400}
+.pinfo2,.trnote{white-space:pre-wrap}
+.trnote{color:#ffe2a8}
+.vmsg{display:none!important}
