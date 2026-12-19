@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.12
+/* Web TV by Urushihara v1.0.13
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.12';
+  const VERSION = '1.0.13';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -563,6 +563,23 @@
   const TR_KEY = 'webtv-tr-v1';
   let trOn = load(TR_KEY, false), trTrack = null, trMode = '', trLast = null, trWait = 0;
   const trCache = new Map();
+  // 元の言語：自動判定が最初。間違う時は手で選ぶ（英・西・仏・独・伊・葡・韓・中・露・アラビア語）
+  const TRLANG_KEY = 'webtv-trlang-v1';
+  const LANG_JA = { en: '英語', es: 'スペイン語', fr: 'フランス語', de: 'ドイツ語', it: 'イタリア語', pt: 'ポルトガル語', ko: '韓国語', zh: '中国語', ru: 'ロシア語', ar: 'アラビア語' };
+  let trLang = load(TRLANG_KEY, 'auto'); if (trLang !== 'auto' && !LANG_JA[trLang]) trLang = 'auto';
+  // 字幕の言語名（en-US, por, ara など）を2文字にそろえる
+  const LANG3 = { eng: 'en', spa: 'es', fre: 'fr', fra: 'fr', ger: 'de', deu: 'de', ita: 'it', por: 'pt', kor: 'ko', chi: 'zh', zho: 'zh', rus: 'ru', ara: 'ar', jpn: 'ja' };
+  function normLang(l) { l = String(l || '').toLowerCase().split(/[-_]/)[0]; return LANG3[l] || (l.length === 2 ? l : ''); }
+  // 文字の種類からおおまかに判定（アラビア文字・ハングル・キリル文字・漢字）
+  function guessLang(t) {
+    if (/[\u0600-\u06ff\u0750-\u077f\ufb50-\ufdff\ufe70-\ufeff]/.test(t)) return 'ar';
+    if (/[\uac00-\ud7af\u1100-\u11ff]/.test(t)) return 'ko';
+    if (/[\u0400-\u04ff]/.test(t)) return 'ru';
+    if (/[\u4e00-\u9fff]/.test(t) && !/[\u3040-\u30ff]/.test(t)) return 'zh';
+    return '';
+  }
+  function effLang(trackLang, text) { return trLang !== 'auto' ? trLang : (normLang(trackLang) || guessLang(text) || ''); }
+  const trModelNoted = new Set();
   const trFail = {};   // 翻訳できない局 url -> 理由（全文をメイン画面に出す）
   let asrMod = null;
   function trShow(text, note) {
@@ -624,6 +641,35 @@
     trOn = !trOn; save(TR_KEY, trOn); updateTrBtn();
     if (trOn) trAttach(true); else { trReset(); if (subSel >= 0) applySub(subSel); }
   }
+  // 端末内の翻訳モデルがまだ入っていない言語：映像は止めず、入れ方の案内を出す（その間は無料のネット翻訳を使う）
+  function noteModel(lang, av) {
+    const k = lang + av; if (trModelNoted.has(k)) return; trModelNoted.add(k);
+    const name = LANG_JA[lang] || lang;
+    trNote(av === 'downloading'
+      ? `端末内の翻訳モデル（${name}→日本語）を入れています。入るまではネットの無料翻訳で訳します。`
+      : `端末内の翻訳モデル（${name}→日本語）はまだ入っていません。今はネットの無料翻訳で訳します。入れるには、言語の選択で「${name}」を選んでください。`);
+  }
+  // 手で言語を選んだ時：端末内の翻訳モデルが入れられる状態なら、ここで入れ始める（選ぶ操作がきっかけとして必要なため）
+  async function installModel(lang) {
+    try {
+      if (!window.Translator || !Translator.availability || !lang) return;
+      const opt = { sourceLanguage: lang, targetLanguage: 'ja' };
+      const av = await Translator.availability(opt);
+      if (av !== 'downloadable') return;
+      trNote(`端末内の翻訳モデル（${LANG_JA[lang]}→日本語）を入れ始めました。入るまではネットの無料翻訳で訳します。`);
+      Translator.create(opt).catch(() => {});
+    } catch {}
+  }
+  function setTrLang(v) {
+    trLang = LANG_JA[v] ? v : 'auto'; save(TRLANG_KEY, trLang);
+    installModel(trLang === 'auto' ? '' : trLang);
+    trLast = null;
+    if (!trOn || !current) return;
+    if (trMode === 'speech' && asrMod) { asrMod.stop(); trMode = ''; startSpeech(current); }
+    else if (trMode === 'sub') onCue();
+  }
+  $('trLang').value = trLang;
+  $('trLang').addEventListener('change', e => setTrLang(e.target.value));
   function textTracksList() { const out = []; for (let i = 0; i < video.textTracks.length; i++) { const t = video.textTracks[i]; if (t.kind === 'subtitles' || t.kind === 'captions') out.push(t); } return out; }
   function trAttach(userAction) {
     if (!trOn || !current) return;
@@ -705,12 +751,13 @@
     const done = () => { try { localStorage.removeItem(ASR_LOADING); } catch {} };
     asrMod.start(ch.url, {
       busy: videoBusy,
+      lang: () => (trLang === 'auto' ? '' : trLang),
       onReady: done,
       onStatus: m => { if (current === ch && trOn) trNote(m); },
       onText: async text => {
         if (current !== ch || !trOn) return;
         let ja = text;
-        try { ja = await translate(text, ''); } catch {}
+        try { ja = await translate(text, effLang('', text)); } catch {}
         if (current === ch && trOn) { capPush(ja); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
       },
       onFail: reason => { done(); if (current === ch) { trMode = ''; trSetFail(ch, reason); } }
@@ -723,13 +770,13 @@
     if (raw === trLast) return;
     trLast = raw;
     if (!raw) return;   // 字幕の切れ目では消さない（表示時間のきまりで消す）
-    const ch = current, lang = trTrack.language;
+    const ch = current, lang = effLang(trTrack.language, raw);
     translate(raw, lang).then(ja => { if (current === ch && trOn) capPush(ja); })
       .catch(e => { if (current === ch && trOn) { capPush(raw); trSetFail(ch, '翻訳サービスにつながりませんでした（' + ((e && e.message) || e) + '）。元の字幕をそのまま出しています。'); } });
   }
   async function translate(text, lang) {
     if (/^(ja|jpn)/i.test(lang || '') || /[\u3040-\u30ff]/.test(text)) return text;
-    const key = text;
+    const key = (lang || 'auto') + '|' + text;
     if (trCache.has(key)) return trCache.get(key);
     let out = null;
     // 1) Chrome等の端末内翻訳（無料・オフライン）
@@ -738,6 +785,7 @@
       if (window.Translator && lang && Translator.availability) {
         const opt = { sourceLanguage: lang.slice(0, 2), targetLanguage: 'ja' };
         const av = await Promise.race([Translator.availability(opt), new Promise(r => setTimeout(() => r('timeout'), 1500))]);
+        if (av === 'downloadable' || av === 'downloading') noteModel(lang, av);
         if (av === 'available') {
           const tr = await Promise.race([Translator.create(opt), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]);
           out = await Promise.race([tr.translate(text), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]);
@@ -747,14 +795,15 @@
     // 2) Google翻訳の無料の公開窓口（キー・登録不要）
     if (!out) {
       try {
-        const r = await tfetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ja&dt=t&q=' + encodeURIComponent(text), {}, 6000);
+        const sl = !lang ? 'auto' : (lang === 'zh' ? 'zh-CN' : lang);
+        const r = await tfetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=' + sl + '&tl=ja&dt=t&q=' + encodeURIComponent(text), {}, 6000);
         if (r.ok) { const j = await r.json(); out = (j[0] || []).map(x => x[0]).join(''); }
       } catch {}
     }
     // 3) MyMemory の無料窓口（予備）
     if (!out) {
       try {
-        const src = (lang || 'en').slice(0, 2);
+        const src = lang === 'zh' ? 'zh-CN' : (lang || guessLang(text) || 'en').slice(0, 2);
         const r = await tfetch('https://api.mymemory.translated.net/get?langpair=' + encodeURIComponent(src + '|ja') + '&q=' + encodeURIComponent(text.slice(0, 480)), {}, 6000);
         if (r.ok) { const j = await r.json(); out = j.responseData && j.responseData.translatedText; }
       } catch {}

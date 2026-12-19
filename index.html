@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.12</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.13</span></span>
   </div>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
@@ -38,6 +38,12 @@
     <button id="favNow" class="icon" type="button" aria-label="お気に入り">☆</button>
     <button id="subBtn" type="button" hidden>字幕：オフ</button>
     <button id="trBtn" type="button">日本語訳：オフ</button>
+    <select id="trLang" class="trlang" aria-label="元の言語">
+      <option value="auto">言語：自動</option>
+      <option value="en">英語</option><option value="es">スペイン語</option><option value="fr">フランス語</option>
+      <option value="de">ドイツ語</option><option value="it">イタリア語</option><option value="pt">ポルトガル語</option>
+      <option value="ko">韓国語</option><option value="zh">中国語</option><option value="ru">ロシア語</option><option value="ar">アラビア語</option>
+    </select>
     <button id="recBtn" class="rec" type="button">● 録画開始</button>
     <button id="fullBtn" type="button">全画面</button>
     <button id="closeBtn" type="button">閉じる</button>

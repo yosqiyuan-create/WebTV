@@ -193,6 +193,7 @@ async function loadPipe(onProg, onWasm) {
     // iPhoneで落ちないよう、一番軽い whisper-tiny（8ビット）だけを使う。GPU（WebGPU）は大きな領域を使うので使わない
     try { pipe = await T.pipeline('automatic-speech-recognition', 'onnx-community/whisper-tiny', { device: 'wasm', dtype: 'q8', progress_callback }); }
     catch (e) { throw new Error('音声認識の部品は読み込めましたが、無料の音声認識モデル（whisper-tiny、Hugging Face から初回だけ約40MB）を読み込めませんでした：' + ((e && e.message) || e)); }
+    finally { T.env.backends.onnx.wasm.wasmBinary = undefined; }   // 準備が終わったら27MBの部品への参照を切ってメモリを空ける
     return pipe;
   })();
   try { return await pipeLoading; } catch (e) { pipeLoading = null; throw e; }
@@ -205,6 +206,8 @@ function clean(t) {
   if (t.length < 2 || JUNK.test(t)) return '';
   return t;
 }
+
+const WHISPER_LANG = { en: 'english', es: 'spanish', fr: 'french', de: 'german', it: 'italian', pt: 'portuguese', ko: 'korean', zh: 'chinese', ru: 'russian', ar: 'arabic' };
 
 export async function start(url, cb) {
   const my = ++run;
@@ -243,7 +246,10 @@ export async function start(url, cb) {
         try { pcm = await toPcm16k(data, init); } catch {}
         if (!pcm || pcm.length < 8000) continue;
         if (pcm.length > 16000 * 12) pcm = pcm.subarray(pcm.length - 16000 * 12);   // 1回に聞き取るのは最大12秒
-        const out = await model(pcm, { task: 'transcribe', chunk_length_s: 30, return_timestamps: false });
+        const lc = cb.lang ? cb.lang() : '';
+        const opt = { task: 'transcribe', chunk_length_s: 30, return_timestamps: false };
+        if (WHISPER_LANG[lc]) opt.language = WHISPER_LANG[lc];   // 手で選んだ言語。自動の時は音声から判定
+        const out = await model(pcm, opt);
         const text = clean(out && out.text);
         if (text && text !== lastText && my === run) { lastText = text; cb.onText(text); }
       }
