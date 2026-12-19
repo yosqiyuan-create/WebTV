@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.17
+/* Web TV by Urushihara v1.0.18
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.17';
+  const VERSION = '1.0.18';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -11,6 +11,12 @@
     'https://iptv-org.github.io/iptv/index.category.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.category.m3u'
   ];
+  // Free-TV/IPTV の無料の住所録（iptv-org に足して使う。差し替えない）
+  const FREETV_SOURCES = [
+    'https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8',
+    'https://cdn.jsdelivr.net/gh/Free-TV/IPTV@master/playlist.m3u8'
+  ];
+  const FREETV_KEY = './__webtv_freetv.m3u';
   const GENRES = [
     { id: 'single', ja: '1番組の専門局', cats: [] },
     { id: 'drama', ja: 'ドラマ', cats: ['Series'] },
@@ -73,7 +79,7 @@
   function parseM3U(text) {
     const map = new Map();
     const list = [];
-    const byUrl = new Map();
+    const byUrl = new Map(), byId = new Map();
     const lines = text.split(/\r?\n/);
     let info = null;
     for (const raw of lines) {
@@ -103,15 +109,26 @@
       title = title.replace(/\s*\[([^\]]+)\]/g, (_, l) => { labels.push(l); return ''; });
       let quality = '';
       title = title.replace(/\s*\((\d{3,4}[pi])\)/, (_, q) => { quality = q; return ''; }).trim();
-      const reason = staticReason(url, info.attrs, labels, title);
+      let reason = staticReason(url, info.attrs, labels, title);
+      if (!reason && info.attrs['x-vod']) reason = '録画した番組（VOD）の配信で、生放送ではありません。見ている途中で終わるため入れていません。';
+      const ft = info.attrs['x-src'] === 'freetv';
+      const tid = String(info.attrs['tvg-id'] || '').toLowerCase().replace(/@.*$/, '');
+      // Free-TV の局が iptv-org と同じ局（同じ配信URL、または同じ局の名札 tvg-id）なら1つにまとめ、別の配信URLは予備にする
+      if (ft && !reason && !byUrl.has(url) && tid && byId.has(tid)) {
+        const ex = byId.get(tid);
+        if (!(ex.alts || []).includes(url)) (ex.alts = ex.alts || []).push(url);
+        info = null; continue;
+      }
       for (const g of groups) {
         let c = map.get(g);
         if (!c) { c = makeCountry(g); map.set(g, c); }
         if (reason) { c.excluded.push({ name: title + (quality ? ` (${quality})` : ''), url, reason }); continue; }
         let ch = byUrl.get(url);
         if (!ch) {
-          ch = { i: list.length, url, name: title, logo: info.attrs['tvg-logo'] || '', quality, part: labels.includes('Not 24/7'), countries: [], genres: new Set() };
+          ch = { i: list.length, url, name: title, logo: info.attrs['tvg-logo'] || '', quality, part: labels.includes('Not 24/7'), countries: [], genres: new Set(), tid };
+          if (ft) { ch.via = 'Free-TV'; ch.ft = true; if (info.attrs['x-genre']) ch.ftg = info.attrs['x-genre']; }
           byUrl.set(url, ch); list.push(ch);
+          if (tid && !byId.has(tid)) byId.set(tid, ch);
         }
         if (!ch.countries.includes(c.key)) { ch.countries.push(c.key); c.cands.push(ch); }
       }
@@ -122,6 +139,41 @@
     return { countries: arr, chs: list, byUrl };
   }
 
+  // Free-TV の一覧を、iptv-org と同じ形（group-title＝国名）に直す。国は tvg-country（国コード）で決める
+  const FT_GROUP_GENRE = [[/^news|business|weather/i, 'news'], [/^music/i, 'music'], [/movies/i, 'movie'], [/documentar/i, 'variety'], [/sport/i, 'sports']];
+  const FT_GROUP_COUNTRY = { 'USA': 'United States', 'UK': 'United Kingdom', 'Korea': 'South Korea', '日本 / Japan': 'Japan', 'Trinidad': 'Trinidad and Tobago', 'Macau': 'Macao' };
+  function freetvToM3U(text) {
+    if (!text) return '';
+    const byCode = {}; for (const k in countryByName) { const c = countryByName[k]; byCode[c[0]] = c[1]; }
+    const out = []; let info = null;
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim(); if (!line) continue;
+      if (line.startsWith('#EXTINF')) {
+        const m = line.match(/^#EXTINF:-?\d+((?:\s+[\w-]+="[^"]*")*)\s*,(.*)$/);
+        info = { attrs: {}, title: m ? m[2].trim() : '' };
+        if (m) for (const a of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) info.attrs[a[1]] = a[2];
+        continue;
+      }
+      if (line.startsWith('#') || !info) continue;
+      const a = info.attrs, grp = a['group-title'] || '';
+      let title = info.title;
+      const geo = /\u24BC/.test(title);                       // Ⓖ＝地域制限あり
+      title = title.replace(/[\u24B6-\u24E9]/g, '').replace(/\s+/g, ' ').trim();
+      if (/^VOD\b/i.test(grp)) { out.push(`#EXTINF:-1 tvg-id="${a['tvg-id'] || ''}" group-title="${FT_GROUP_COUNTRY[grp] || 'International'}" x-src="freetv" x-vod="1",${title}`, line); info = null; continue; }
+      const codes = String(a['tvg-country'] || '').split(/[;,\s]+/).map(c => c.toUpperCase()).filter(Boolean).map(c => c === 'GB' ? 'UK' : c);
+      let names = codes.map(c => byCode[c]).filter(Boolean);
+      if (!names.length) { const gname = FT_GROUP_COUNTRY[grp] || grp; names = countryByName[gname.toLowerCase()] ? [countryByName[gname.toLowerCase()][1]] : ['International']; }
+      const gen = (FT_GROUP_GENRE.find(([re]) => re.test(grp)) || [])[1] || '';
+      out.push(`#EXTINF:-1 tvg-id="${a['tvg-id'] || ''}" tvg-logo="${a['tvg-logo'] || ''}" group-title="${names.join(';')}" x-src="freetv" x-genre="${gen}",${title}${geo ? ' [Geo-blocked]' : ''}`, line);
+      info = null;
+    }
+    return out.join('\n');
+  }
+  // 名前から分類をおおまかに決める（Free-TV の局で、iptv-org に分類が無い時だけ使う）
+  const KW_GENRE = [[/news|noticias|nachrichten|journal|cnn|bbc world|bloomberg|cnbc|weather|abc news|cbs news|nbc news|fox news|newsmax|c-span/i, 'news'],
+    [/sport|espn|golf|tennis|racing|nfl|nba|mlb|nhl|stadium|fight|wrestling/i, 'sports'], [/movie|cinema|film|kino|cine\b|western/i, 'movie'],
+    [/music|mtv|hits|radio|vevo|concert|jazz|country music|retro music/i, 'music'], [/drama|series|novela|classic tv|retro tv|tv land|heartland/i, 'drama'],
+    [/comedy|entertainment|fun|game show|buzzr|reality|lifestyle|talk/i, 'variety']];
   function parseGenres(text) {
     const map = new Map(); let gs = null;
     for (const raw of text.split(/\r?\n/)) {
@@ -142,6 +194,7 @@
       try { ja = (jaNames && jaNames.of(code)) || g; } catch { ja = g; }
     } else if (g === 'International') { ja = '国際（多国向け）'; flag = '🌐'; special = 1; }
     else if (g === 'Undefined') { ja = '国不明'; flag = '❔'; special = 2; }
+    if (g === 'United States') special = -1;   // アメリカは国の一覧の先頭に出す
     return { key: g, ja, en: g, flag, code, special, cands: [], excluded: [] };
   }
 
@@ -254,14 +307,29 @@
     }));
   }
 
+  // 同じ局の予備の配信URL（Free-TV と iptv-org で URL が違う時）も確かめ、見れる方を使う
+  async function probeAll(ch) {
+    const r0 = await probe(ch.url);
+    if (r0.ok || !ch.alts || !ch.alts.length) return r0;
+    const reasons = [r0.r];
+    for (const u of ch.alts) {
+      if (bannedSrc(u, ch.name) || staticReason(u, {}, [], ch.name)) continue;
+      const r = await probe(u);
+      if (r.ok) return { ...r, alt: u };
+      reasons.push(`予備の配信（${u}）：${r.r}`);
+    }
+    return { ok: false, r: reasons.join(' / ') };
+  }
+  const streamUrl = ch => (probeCache[ch.url] && probeCache[ch.url].alt) || ch.url;
   const inflight = new Map();
   function check(ch, force) {
     if (remReason(ch)) return Promise.resolve({ ok: false, r: remReason(ch), t: Date.now() });
     const c = probeCache[ch.url];
     if (c && !force) return Promise.resolve(c);
     if (inflight.has(ch.url)) return inflight.get(ch.url);
-    const p = probe(ch.url).catch(e => ({ ok: false, r: '確認中にエラー：' + ((e && e.message) || e) })).then(res => {
+    const p = probeAll(ch).catch(e => ({ ok: false, r: '確認中にエラー：' + ((e && e.message) || e) })).then(res => {
       const rec = { ok: !!res.ok, r: res.r || '', t: Date.now() };
+      if (res.alt) rec.alt = res.alt;
       if (res.sub) rec.sub = 1;
       probeCache[ch.url] = rec; saveProbe(); inflight.delete(ch.url);
       if (!rec.ok) scheduleReasons();
@@ -540,7 +608,7 @@
     };
     playTimer = setTimeout(() => fail('20秒待っても映像が始まりませんでした（配信停止中か非常に遅い）。'), 20000);
     if (NATIVE_HLS) {
-      video.src = ch.url;
+      video.src = streamUrl(ch);
     } else if (HLSJS) {
       hls = new Hls({ enableWorker: true, lowLatencyMode: false, renderTextTracksNatively: true, subtitleDisplay: false });
       hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, () => setTimeout(autoSub, 50));
@@ -549,7 +617,7 @@
         const msg = d.type === 'networkError' ? (d.response && d.response.code ? `通信エラー（HTTP ${d.response.code}）` : '通信エラー（接続できないかCORS制限）') : d.type === 'mediaError' ? '映像データを再生できません' : '再生エラー';
         fail(msg + '（' + d.details + '）。');
       });
-      hls.loadSource(ch.url);
+      hls.loadSource(streamUrl(ch));
       hls.attachMedia(video);
     } else {
       fail('このブラウザはライブ配信（HLS）に対応していません。');
@@ -830,7 +898,7 @@
     const pc = probeCache[ch.url];
     if (pc && pc.sub) return true;
     try {
-      const r = await tfetch(ch.url, { cache: 'no-store' }, 5000);
+      const r = await tfetch(streamUrl(ch), { cache: 'no-store' }, 5000);
       if (r.ok) return /TYPE=SUBTITLES|TYPE=CLOSED-CAPTIONS|CLOSED-CAPTIONS="/.test((await r.text()).slice(0, 200000));
     } catch {}
     return false;
@@ -863,7 +931,7 @@
     if (current !== ch || !trOn) { trMode = ''; return; }
     try { localStorage.setItem(ASR_LOADING, VERSION); } catch {}
     const done = () => { try { localStorage.removeItem(ASR_LOADING); } catch {} };
-    asrMod.start(ch.url, {
+    asrMod.start(streamUrl(ch), {
       busy: videoBusy,
       lang: () => (trLang === 'auto' ? '' : trLang),
       onReady: done,
@@ -1211,7 +1279,7 @@
     const ch = current, btn = $('recBtn');
     btn.disabled = true; recMsg('録画の準備中…');
     try {
-      const r = await tfetch(ch.url, { cache: 'no-store' }, 10000);
+      const r = await tfetch(streamUrl(ch), { cache: 'no-store' }, 10000);
       if (!r.ok) throw new RecErr(`配信サーバーがエラーを返しました（HTTP ${r.status}）。`);
       const txt = await r.text();
       let mediaUrl = r.url || ch.url, note = '';
@@ -1320,6 +1388,7 @@
   function saveRecording(id) {
     const it = recItems.get(id); if (!it) return;
     const name = recFileName(it);
+    if (window.WebTVAndroid && WebTVAndroid.saveBegin) { saveAndroid(it.blob, name, it.type); return; }
     let file = null;
     try { file = new File([it.blob], name, { type: it.type }); } catch {}
     if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1328,6 +1397,22 @@
     }
     downloadBlob(it.blob, name);
   }
+  async function saveAndroid(blob, name, type) {
+    // Android版：録画をアプリ経由で「ダウンロード」フォルダへ保存
+    try {
+      const h = WebTVAndroid.saveBegin(name, type || 'video/mp4');
+      if (!h) throw new Error('保存を始められませんでした');
+      const step = 384 * 1024;
+      for (let i = 0; i < blob.size; i += step) {
+        const buf = new Uint8Array(await blob.slice(i, i + step).arrayBuffer());
+        let bin = ''; for (let j = 0; j < buf.length; j += 8192) bin += String.fromCharCode.apply(null, buf.subarray(j, j + 8192));
+        if (!WebTVAndroid.saveChunk(h, btoa(bin))) throw new Error('書き込みに失敗しました');
+      }
+      const r = WebTVAndroid.saveEnd(h);
+      alertMsg('保存しました：ダウンロード/' + (r || name));
+    } catch (e) { alertMsg('保存できませんでした：' + (e && e.message || e)); }
+  }
+  function alertMsg(t) { try { const el = $('recInfo'); el.hidden = false; el.textContent = t; } catch {} }
   function downloadBlob(blob, name) {
     const u = URL.createObjectURL(blob);
     const a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove();
@@ -1349,7 +1434,8 @@
     const c = await fetchList(SOURCES);
     let g = null; try { g = await fetchList(CAT_SOURCES); } catch {}
     let sgl = null; try { sgl = await fetchSingles(); } catch {}
-    return { c, g, s: sgl };
+    let f = null; try { f = await fetchList(FREETV_SOURCES); } catch {}
+    return { c, g, s: sgl, f };
   }
   async function fetchList(sources) {
     const errs = [];
@@ -1370,6 +1456,8 @@
       const c = await caches.open(DATA_CACHE);
       await c.put(DATA_KEY, new Response(d.c, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } }));
       if (d.g) await c.put(CAT_KEY, new Response(d.g, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } }));
+      // Free-TV の一覧も、取れた時だけ取った日と一緒に保存（取れない時は前に保存した一覧を使う）
+      if (d.f) await c.put(FREETV_KEY, new Response(d.f, { headers: { 'content-type': 'text/plain', 'x-saved': String(now) } }));
       // 専門局の一覧は、取れた時だけ取った日と一緒に保存（取れない時は前の一覧を使い続ける）
       if (d.s && d.s.list && d.s.list.length) await c.put(SINGLE_KEY, new Response(JSON.stringify(d.s), { headers: { 'content-type': 'application/json' } }));
     } catch {}
@@ -1387,20 +1475,23 @@
     } catch {} finally { autoBusy = false; }
   }
   async function readData() {
-    let text = null, saved = 0, g = null, sgl = null;
+    let text = null, saved = 0, g = null, sgl = null, f = null, fSaved = 0;
     try {
       const c = await caches.open(DATA_CACHE);
       const r = await c.match(DATA_KEY);
       if (r) { text = await r.text(); saved = +r.headers.get('x-saved') || 0; }
       const rg = await c.match(CAT_KEY);
       if (rg) g = await rg.text();
+      const rf = await c.match(FREETV_KEY);
+      if (rf) { f = await rf.text(); fSaved = +rf.headers.get('x-saved') || 0; }
       const rs = await c.match(SINGLE_KEY);
       if (rs) { const j = await rs.json(); if (j && j.list && j.list.length) sgl = j; }
     } catch {}
     if (!text) text = await bundledParts('country');
     if (!g) { try { g = await bundledParts('category'); } catch {} }
     if (!sgl) { try { const r = await fetch('data/single.json'); if (r.ok) sgl = await r.json(); } catch {} }
-    return { text: { c: text, g, s: sgl }, saved };
+    if (!f) { try { f = await bundledParts('freetv'); } catch {} }
+    return { text: { c: text, g, s: sgl, f, fSaved }, saved };
   }
   // 同梱の局リストは900KB以下に分けてあるので、順番通りにつないで元に戻す
   let partsInfo = null;
@@ -1416,7 +1507,7 @@
     // 同梱の局リストは、配信URLの中の文字が鍵の形に見えて止められないよう、各行を逆さに書いてある。元に戻す
     return partsInfo.rev ? all.split('\n').map(l => Array.from(l).reverse().join('')).join('\n') : all;
   }
-  let genreText = null, singleList = null, singleSaved = 0;
+  let genreText = null, singleList = null, singleSaved = 0, freetvText = '', freetvSaved = 0;
   let noDirect = [];   // 公式の直接URLがない候補（Samsung TV Plus / Plex / Roku）
   // 専門局の候補を局リストに合わせる（同じ局は1つにまとめ、無い局は足す）
   function integrateSingles(d, list) {
@@ -1470,9 +1561,18 @@
     return list.length ? { saved: Date.now(), list } : null;
   }
   function applyData(data, saved, fresh) {
-    const d = parseM3U(data.c);
+    if (data.f) { freetvText = data.f; freetvSaved = data.fSaved != null ? data.fSaved : saved; }
+    const d = parseM3U(data.c + '\n' + freetvToM3U(freetvText));
     if (data.g) genreText = data.g;
     if (genreText) { const gm = parseGenres(genreText); for (const ch of d.chs) { const s2 = gm.get(ch.url); if (s2) ch.genres = s2; } }
+    // Free-TV の局の分類：同じ局名札の iptv-org の分類 → Free-TV の分類名 → 局名の言葉、の順で決める（映画・ドラマ・ニュース・スポーツ・バラエティ・音楽で探せるように）
+    { const idG = new Map(); for (const ch of d.chs) if (!ch.ft && ch.tid && ch.genres.size) idG.set(ch.tid, ch.genres);
+      for (const ch of d.chs) {
+        if (!ch.ft || ch.genres.size) continue;
+        const g0 = ch.tid && idG.get(ch.tid); if (g0) g0.forEach(x => ch.genres.add(x));
+        if (ch.ftg) ch.genres.add(ch.ftg);
+        if (!ch.genres.size) for (const [re, g] of KW_GENRE) if (re.test(ch.name)) { ch.genres.add(g); break; }
+      } }
     if (data.s && data.s.list && data.s.list.length) { singleList = data.s.list; singleSaved = data.s.saved || 0; }
     if (singleList) integrateSingles(d, singleList);
     // 大人向けの局は入れない
@@ -1489,7 +1589,8 @@
     }
     const when = saved ? new Date(saved).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '同梱データ';
     const sWhen = singleSaved ? new Date(singleSaved).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '不明';
-    $('dataInfo').textContent = `専門局の候補一覧：${sWhen} 取得・` + `局リスト：${when}・候補${d.chs.length}局` +
+    const fWhen = freetvSaved ? new Date(freetvSaved).toLocaleString('ja-JP', { year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '同梱データ';
+    $('dataInfo').textContent = `専門局の候補一覧：${sWhen} 取得・` + `局リスト（iptv-org）：${when}・Free-TV：${fWhen}・候補${d.chs.length}局` +
       (info.at === saved && saved && info.added != null ? `・前回から新しく増えた局 ${info.added}局 / なくなった局 ${info.removed}局` : '') +
       '。6時間ごとに自動で最新にし、見れなかった局も6時間ごとに確認し直します。';
     countries = d.countries; chs = d.chs; chByUrl = d.byUrl;
@@ -1507,7 +1608,7 @@
     try {
       const text = await fetchFresh();
       const saved = await storeData(text);
-      { const d = parseM3U(text.c); let added = 0, removed = 0;
+      { const d = parseM3U(text.c + '\n' + freetvToM3U(text.f || freetvText)); let added = 0, removed = 0;
         for (const u of d.byUrl.keys()) if (!chByUrl.has(u)) added++;
         for (const u of chByUrl.keys()) if (!d.byUrl.has(u)) removed++;
         save(DATAINFO_KEY, { added, removed, at: saved }); }
