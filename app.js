@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.21
+/* Web TV by Urushihara v1.0.22
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.21';
+  const VERSION = '1.0.22';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -1869,7 +1869,12 @@
     if (location.hash === '#c') history.replaceState(null, '', location.pathname);
     renderRecordings();
   }
-  if ('serviceWorker' in navigator) {
+  // Android版はアプリの中に画面の部品が入っているので、保存用の仕組み（Service Worker）は使わない。
+  // 前の版の保存分が残っていると古い版が出るため、見つけたら消す
+  if (ANDROID && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then(rs => rs.forEach(r => r.unregister())).catch(() => {});
+    if (window.caches) caches.keys().then(ks => ks.filter(k => k.startsWith('webtv-v')).forEach(k => caches.delete(k))).catch(() => {});
+  } else if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('sw.js').catch(() => {});
     let reloaded = false;
     const hadController = !!navigator.serviceWorker.controller;
