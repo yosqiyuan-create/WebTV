@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.16
+/* Web TV by Urushihara v1.0.17
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.16';
+  const VERSION = '1.0.17';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -647,6 +647,7 @@
   // ---------- 日本語訳（どの局でも使える。字幕があれば字幕を、無ければ音声を聞き取って訳す。無料・キー不要） ----------
   const TR_KEY = 'webtv-tr-v1';
   let trOn = load(TR_KEY, false), trTrack = null, trMode = '', trLast = null, trWait = 0;
+  let cueTimer = 0, trRetryTimer = 0, trFullFails = 0;
   const trCache = new Map();
   // 元の言語：自動判定が最初。間違う時は手で選ぶ（英・西・仏・独・伊・葡・韓・中・露・アラビア語）
   const TRLANG_KEY = 'webtv-trlang-v1';
@@ -706,10 +707,14 @@
     trShow(msg, true); clearTimeout(noteTimer);
     noteTimer = setTimeout(() => { if (!capCur && $('trText').classList.contains('note')) trShow(''); }, 6000);
   }
-  function trSetFail(ch, reason) {
+  function trSetFail(ch, reason, soft) {
     if (!ch) return;
     trFail[ch.url] = reason; scheduleReasons();
-    if (current === ch && trOn) { capReset(); trShow('日本語訳ができません：' + reason, true); showTrInfo(ch); }
+    if (current === ch && trOn) {
+      // soft：字幕の翻訳だけ失敗した時。元の字幕は出したまま、理由は映像の下に全文で出す
+      if (!soft) { capReset(); trShow('日本語訳ができません：' + reason, true); }
+      showTrInfo(ch);
+    }
   }
   // 再生中の局の「日本語訳ができない理由」を映像の下に全文で出す（全文コピーできる。映像は止めない）
   function showTrInfo(ch) {
@@ -728,6 +733,7 @@
   setInterval(() => { if (trOn && trTrack && !video.paused) onCue(); }, 400);
   function trReset() {
     trLast = null; if (trWait > 0) clearInterval(trWait); trWait = 0;
+    clearTimeout(cueTimer); clearTimeout(trRetryTimer); trRetryTimer = 0; trFullFails = 0;
     $('trInfo').hidden = true;
     if (trTrack) { trTrack.removeEventListener('cuechange', onCue); trTrack = null; }
     if (asrMod) asrMod.stop();
@@ -871,55 +877,146 @@
       onFail: reason => { done(); if (current === ch) { trMode = ''; trSetFail(ch, reason); } }
     });
   }
+  // 字幕が変わるたびにすぐ訳すと、少しずつ増える字幕（放送字幕CC）で翻訳先に何度も頼んで断られるので、
+  // 字幕が落ち着いてから（文の終わりなら0.15秒、それ以外は0.7秒）1回だけ訳す
   function onCue() {
     if (!trTrack || !trOn) return;
     const cues = trTrack.activeCues ? [...trTrack.activeCues] : [];
-    const raw = cues.map(c => (c.text || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')).join(' ').trim();
+    const raw = cues.map(c => (c.text || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ')).join(' ').replace(/\s+/g, ' ').trim();
     if (raw === trLast) return;
     trLast = raw;
     if (!raw) return;   // 字幕の切れ目では消さない（表示時間のきまりで消す）
     const ch = current, lang = effLang(trTrack.language, raw);
-    translate(raw, lang).then(ja => { if (current === ch && trOn) capPush(ja); })
-      .catch(e => { if (current === ch && trOn) { capPush(raw); trSetFail(ch, '翻訳サービスにつながりませんでした（' + ((e && e.message) || e) + '）。元の字幕をそのまま出しています。'); } });
+    clearTimeout(cueTimer);
+    cueTimer = setTimeout(() => sendCue(raw, lang, ch), /[.!?。！？」"]$/.test(raw) ? 150 : 700);
   }
-  async function translate(text, lang) {
+  async function sendCue(raw, lang, ch, force) {
+    if (current !== ch || !trOn) return;
+    // 訳が1.5秒たっても来ない時は、元の字幕をそのまま出しておき、訳せた所から日本語に変える
+    let shownRaw = false;
+    const late = setTimeout(() => { if (current === ch && trOn) { capPush(raw); shownRaw = true; } }, 1500);
+    try {
+      const ja = await translate(raw, lang, force);
+      clearTimeout(late);
+      if (current === ch && trOn) { capPush(ja); trOk(ch); }
+    } catch (e) {
+      clearTimeout(late);
+      if (current !== ch || !trOn) return;
+      if (!shownRaw) capPush(raw);
+      if (e && e.cooling) { if (!trRetryTimer) scheduleTrRetry(ch, raw, e.wait || 5000); return; }   // 全部休ませ中：頼まずに元の字幕を出し、再挑戦を待つ
+      trAllFailed(ch, raw, lang, e);
+    }
+  }
+  function trOk(ch) {
+    trFullFails = 0; clearTimeout(trRetryTimer); trRetryTimer = 0;
+    if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); $('trInfo').hidden = true; }
+  }
+  // 全部の翻訳先が失敗した時：少し待ってから、最新の字幕で自動でもう一度試す（5→10→20→40→60秒）。
+  // 2回続けて全部失敗した時だけ、理由を全文で出す（映像と元の字幕は止めない）
+  function trAllFailed(ch, raw, lang, e) {
+    trFullFails++;
+    const wait = Math.min(60000, 5000 * Math.pow(2, trFullFails - 1));
+    if (trFullFails >= 2) trSetFail(ch, `翻訳先がすべてつながりませんでした。元の字幕をそのまま出し、${Math.round(wait / 1000)}秒後に自動でもう一度試します。\n${(e && e.message) || e}`, true);
+    scheduleTrRetry(ch, raw, wait);
+  }
+  function scheduleTrRetry(ch, raw, wait) {
+    clearTimeout(trRetryTimer);
+    trRetryTimer = setTimeout(() => {
+      trRetryTimer = 0;
+      if (current !== ch || !trOn || trMode !== 'sub') return;
+      const cur = trLast || raw;
+      sendCue(cur, effLang(trTrack && trTrack.language, cur), ch, true);   // 再挑戦では休ませ中の翻訳先も試す
+    }, wait);
+  }
+
+  // ---------- 翻訳先（どれも無料・キー不要）。1つつながらなければ次へ切り替える ----------
+  // つながらなかった翻訳先は、しばらく（15秒→30秒→…最長5分）休ませて、字幕のたびに失敗を繰り返さない
+  const enc = encodeURIComponent;
+  const slOf = (lang, text) => !lang ? 'auto' : (lang === 'zh' ? 'zh-CN' : lang);
+  async function getJson(url, ms) {
+    let r;
+    try { r = await tfetch(url, { cache: 'no-store' }, ms || 6000); }
+    catch (e) { throw new Error(e instanceof TimeoutErr ? '応答がありません（6秒）' : '接続できません（通信が切れているか、接続を断られました）'); }
+    if (!r.ok) throw new Error(r.status === 429 ? '頼む回数が多すぎると断られました（HTTP 429）' : `エラーが返りました（HTTP ${r.status}）`);
+    try { return await r.json(); } catch { throw new Error('返事の形が読めませんでした'); }
+  }
+  const TR_ENGINES = [
+    { id: 'g1', name: 'Google翻訳の公開窓口1（translate.googleapis.com）', run: async (t, l) => {
+      const j = await getJson(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=${slOf(l)}&tl=ja&dt=t&q=${enc(t)}`);
+      return (j[0] || []).map(x => x && x[0]).filter(Boolean).join(''); } },
+    { id: 'g2', name: 'Google翻訳の公開窓口2（translate.googleapis.com/t）', run: async (t, l) => {
+      const j = await getJson(`https://translate.googleapis.com/translate_a/t?client=gtx&sl=${slOf(l)}&tl=ja&q=${enc(t)}`);
+      const x = Array.isArray(j) ? j[0] : j; return Array.isArray(x) ? x[0] : x; } },
+    { id: 'g3', name: 'Google翻訳の公開窓口3（clients5.google.com）', run: async (t, l) => {
+      const j = await getJson(`https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=${slOf(l)}&tl=ja&q=${enc(t)}`);
+      const x = Array.isArray(j) ? j[0] : j; return Array.isArray(x) ? x[0] : (typeof x === 'string' ? x : (j && j.sentences ? j.sentences.map(s => s.trans || '').join('') : '')); } },
+    { id: 'mm', name: 'MyMemory（api.mymemory.translated.net）', run: async (t, l) => {
+      const src = l === 'zh' ? 'zh-CN' : (l || guessLang(t) || 'en');
+      const j = await getJson(`https://api.mymemory.translated.net/get?langpair=${enc(src + '|ja')}&q=${enc(t.slice(0, 480))}`);
+      const out = j && j.responseData && j.responseData.translatedText;
+      if (!out || /MYMEMORY WARNING|QUERY LENGTH LIMIT/i.test(out) || (j.responseStatus && +j.responseStatus !== 200)) throw new Error('無料で使える量を超えたか、訳せませんでした（' + (j.responseDetails || j.responseStatus || '') + '）');
+      return out; } },
+    { id: 'lv', name: 'Lingva（lingva.ml ほか）', run: async (t, l) => {
+      let last = null;
+      for (const h of ['lingva.ml', 'lingva.lunar.icu', 'translate.plausibility.cloud']) {
+        try { const j = await getJson(`https://${h}/api/v1/${slOf(l)}/ja/${enc(t)}`, 5000); if (j && j.translation) return j.translation; }
+        catch (e) { last = e; }
+      }
+      throw last || new Error('訳が返りませんでした'); } },
+  ];
+  const engState = {};   // id -> { until, fails, err }
+  const trInflight = new Map();
+  let devTr = null, devTrLang = '';
+  async function translate(text, lang, force) {
     if (/^(ja|jpn)/i.test(lang || '') || /[\u3040-\u30ff]/.test(text)) return text;
     const key = (lang || 'auto') + '|' + text;
-    if (trCache.has(key)) return trCache.get(key);
-    let out = null;
-    // 1) Chrome等の端末内翻訳（無料・オフライン）
-    try {
-      // 端末に翻訳データが既にある時だけ使う（無ければダウンロード待ちで止まるため使わない）
-      if (window.Translator && lang && Translator.availability) {
-        const opt = { sourceLanguage: lang.slice(0, 2), targetLanguage: 'ja' };
-        const av = await Promise.race([Translator.availability(opt), new Promise(r => setTimeout(() => r('timeout'), 1500))]);
-        if (av === 'downloadable' || av === 'downloading') noteModel(lang, av);
-        if (av === 'available') {
-          const tr = await Promise.race([Translator.create(opt), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]);
-          out = await Promise.race([tr.translate(text), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]);
+    if (trCache.has(key)) return trCache.get(key);            // 同じ字幕は覚えた訳を使い回す
+    if (trInflight.has(key)) return trInflight.get(key);      // 同じ字幕を同時に2回頼まない
+    const p = (async () => {
+      let out = null;
+      // 1) Chrome等の端末内翻訳（無料・オフライン）。翻訳データが既にある時だけ使う
+      try {
+        if (window.Translator && lang && Translator.availability) {
+          const opt = { sourceLanguage: lang.slice(0, 2), targetLanguage: 'ja' };
+          const av = await Promise.race([Translator.availability(opt), new Promise(r => setTimeout(() => r('timeout'), 1500))]);
+          if (av === 'downloadable' || av === 'downloading') noteModel(lang, av);
+          if (av === 'available') {
+            if (!devTr || devTrLang !== lang) { devTr = await Promise.race([Translator.create(opt), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]); devTrLang = lang; }
+            out = await Promise.race([devTr.translate(text), new Promise((_, j) => setTimeout(() => j(new Error('timeout')), 3000))]);
+          }
+        }
+      } catch { devTr = null; }
+      // 2) ネットの無料の翻訳先を順番に。1つ失敗したら次へ
+      const errs = []; let tried = 0, soonest = Infinity;
+      if (!out) {
+        const now = Date.now();
+        for (const en of TR_ENGINES) {
+          const st = engState[en.id] || (engState[en.id] = { until: 0, fails: 0, err: '' });
+          if (st.until > now && !force) { errs.push(`・${en.name}：休ませ中（前回の失敗：${st.err}）`); soonest = Math.min(soonest, st.until - now); continue; }
+          tried++;
+          try {
+            const r = await en.run(text, lang);
+            if (!r || typeof r !== 'string') throw new Error('訳が空でした');
+            out = r; st.fails = 0; st.until = 0; st.err = '';
+            break;
+          } catch (e) {
+            st.fails++; st.err = (e && e.message) || String(e);
+            st.until = Date.now() + Math.min(300000, 15000 * Math.pow(2, st.fails - 1));
+            errs.push(`・${en.name}：${st.err}`);
+          }
         }
       }
-    } catch {}
-    // 2) Google翻訳の無料の公開窓口（キー・登録不要）
-    if (!out) {
-      try {
-        const sl = !lang ? 'auto' : (lang === 'zh' ? 'zh-CN' : lang);
-        const r = await tfetch('https://translate.googleapis.com/translate_a/single?client=gtx&sl=' + sl + '&tl=ja&dt=t&q=' + encodeURIComponent(text), {}, 6000);
-        if (r.ok) { const j = await r.json(); out = (j[0] || []).map(x => x[0]).join(''); }
-      } catch {}
-    }
-    // 3) MyMemory の無料窓口（予備）
-    if (!out) {
-      try {
-        const src = lang === 'zh' ? 'zh-CN' : (lang || guessLang(text) || 'en').slice(0, 2);
-        const r = await tfetch('https://api.mymemory.translated.net/get?langpair=' + encodeURIComponent(src + '|ja') + '&q=' + encodeURIComponent(text.slice(0, 480)), {}, 6000);
-        if (r.ok) { const j = await r.json(); out = j.responseData && j.responseData.translatedText; }
-      } catch {}
-    }
-    if (!out) throw new Error('翻訳できませんでした');
-    if (trCache.size > 500) trCache.delete(trCache.keys().next().value);
-    trCache.set(key, out);
-    return out;
+      if (!out) {
+        const err = new Error('試した翻訳先と結果：\n' + errs.join('\n'));
+        if (!tried) { err.cooling = true; err.wait = Math.max(3000, Math.min(60000, soonest)); }
+        throw err;
+      }
+      if (trCache.size > 800) trCache.delete(trCache.keys().next().value);
+      trCache.set(key, out);
+      return out;
+    })();
+    trInflight.set(key, p);
+    try { return await p; } finally { trInflight.delete(key); }
   }
   video.textTracks.addEventListener('addtrack', () => setTimeout(() => trAttach(false), 120));
   video.addEventListener('playing', () => setTimeout(() => trAttach(false), 300));
