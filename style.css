@@ -123,3 +123,13 @@ h2 .small{margin-left:8px;vertical-align:middle}
 .pinfo2,.trnote{white-space:pre-wrap}
 .trnote{color:#ffe2a8}
 .vmsg{display:none!important}
+.stb{display:inline-block;margin-right:6px;padding:0 6px;border-radius:5px;font-size:11px;vertical-align:1px;font-weight:700}
+.stb.st-ok{background:#2c4a3f;color:#9ff0cf}
+.stb.st-unk{background:#3a3a46;color:#d0d0dc}
+.stb.st-ng{background:#5a2a2a;color:#ffb4b4}
+.ch.is-ng .nm{opacity:.85}
+.sub.ngr{display:block;color:#ffb4b4;font-size:12px}
+.stchips button{font-size:13px}
+.clist .cnt.st3 b{font-weight:400}
+.clist .cnt.st3 .ok{color:var(--ok)}
+.clist .cnt.st3 .ng{color:#ff9a9a}
