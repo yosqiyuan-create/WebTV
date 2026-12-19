@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.14
+/* Web TV by Urushihara v1.0.16
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.14';
+  const VERSION = '1.0.16';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -103,7 +103,7 @@
       title = title.replace(/\s*\[([^\]]+)\]/g, (_, l) => { labels.push(l); return ''; });
       let quality = '';
       title = title.replace(/\s*\((\d{3,4}[pi])\)/, (_, q) => { quality = q; return ''; }).trim();
-      const reason = staticReason(url, info.attrs, labels);
+      const reason = staticReason(url, info.attrs, labels, title);
       for (const g of groups) {
         let c = map.get(g);
         if (!c) { c = makeCountry(g); map.set(g, c); }
@@ -148,8 +148,20 @@
   // Pluto TV の公式の直接URL（中継サーバーを通さない）
   const PLUTO_DEV = (() => { let d = null; try { d = localStorage.getItem('webtv-dev'); } catch {} if (!d) { d = (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2)); try { localStorage.setItem('webtv-dev', d); } catch {} } return d; })();
   const plutoUrl = id => `https://service-stitcher.clusters.pluto.tv/stitch/hls/channel/${id}/master.m3u8?advertisingId=&appName=web&appVersion=unknown&appStoreUrl=&architecture=&buildVersion=&clientTime=0&deviceDNT=0&deviceId=${PLUTO_DEV}&deviceMake=Chrome&deviceModel=web&deviceType=web&deviceVersion=unknown&includeExtendedEvents=false&sid=${PLUTO_DEV}&userId=&serverSideAds=false`;
+  // Pluto TV と Samsung TV Plus は日本向けに配信しておらず、開くと少し映った後に「残念（Så synd!）」の画面で止まる。
+  // 局名の横の「· Pluto TV」などの配信元の名前でも、配信アドレスでも、分かる物は全部最初から外す
+  const BANNED_REASON = 'Pluto TV と Samsung TV Plus は日本向けに配信しておらず、日本から開くと少し映った後に地域制限の画面（「残念」「Så synd!」）が出て止まるため、最初から入れていません。';
+  function bannedSrc(url, name, svc) {
+    const u = String(url || ''), n = String(name || ''), v = String(svc || '');
+    if (/pluto/i.test(v) || /(^|[\/.])pluto\.tv\b/i.test(u) || /jmp2\.uk\/plu-/i.test(u) || /pluto\s*tv/i.test(n)) return 'Pluto TV';
+    if (/samsung/i.test(v) || /samsung|jmp2\.uk\/(stvp|sam)-/i.test(u) || /samsung\s*tv\s*plus/i.test(n)) return 'Samsung TV Plus';
+    return '';
+  }
+  let bannedFast = [], favMoved = [];
   const RELAY_REASON = '中継サーバー（jmp2.uk）を通す配信です。中継サーバーは地域制限をすり抜ける仕組みのため使いません。';
-  function staticReason(url, attrs, labels) {
+  function staticReason(url, attrs, labels, title) {
+    const bs = bannedSrc(url, title);
+    if (bs) return `配信元が${bs}です。${BANNED_REASON}`;
     if (/^https?:\/\/jmp2\.uk\//i.test(url)) return RELAY_REASON;
     if (labels.includes('Geo-blocked')) return '地域制限（Geo-blocked）があり、その国の中からしか見られない局です。';
     if (/^(rtmp|rtsp|udp|rtp|mms|srt):/i.test(url)) return 'ブラウザで再生できない配信方式（' + url.split(':')[0].toUpperCase() + '）です。';
@@ -206,6 +218,7 @@
             if (!vr.ok) return { ok: false, r: `映像の再生リストがエラーを返しました（HTTP ${vr.status}）。この地域では配信されていないか、配信が止まっています。` };
             const vt = (await vr.text()).slice(0, 200000);
             if (!vt.includes('#EXTINF')) return { ok: false, r: '映像の再生リストの中に映像がありません（この地域では配信されていないか、配信休止中）。' };
+            if (vt.includes('#EXT-X-ENDLIST')) return { ok: false, r: '生放送ではなく、数秒で終わる映像でした。地域制限の画面（「残念」「Så synd!」など）が流れて止まる局と判断しました。' };
           } catch (e) { if (e instanceof TimeoutErr) return { ok: false, r: '映像の再生リストが5秒以内に届きませんでした（停止中か非常に遅い）。' }; }
         }
       }
@@ -243,6 +256,7 @@
 
   const inflight = new Map();
   function check(ch, force) {
+    if (remReason(ch)) return Promise.resolve({ ok: false, r: remReason(ch), t: Date.now() });
     const c = probeCache[ch.url];
     if (c && !force) return Promise.resolve(c);
     if (inflight.has(ch.url)) return inflight.get(ch.url);
@@ -256,8 +270,40 @@
     inflight.set(ch.url, p);
     return p;
   }
-  const failReason = ch => runtimeFail[ch.url] || (probeCache[ch.url] && !probeCache[ch.url].ok && probeCache[ch.url].r) || '';
-  const isOk = ch => !runtimeFail[ch.url] && probeCache[ch.url] && probeCache[ch.url].ok;
+  // ---------- 「見れない局」として外した局（iPhoneに理由と日付を覚える。間違って外した時は戻せる） ----------
+  // 手で外した局（manual）は戻すまで外したまま。再生エラー・止まったなど自動で外した局は、一時的な通信の不調かも
+  // しれないので3日たったら自動で戻して確かめ直す（消えっぱなしにしない）。
+  const REM_KEY = 'webtv-removed-v1', REM_AUTO_TTL = 3 * 24 * 3600e3;
+  let removed = load(REM_KEY, {});
+  try { localStorage.removeItem('webtv-pluto-geo-v1'); localStorage.removeItem('webtv-pluto-seed-v1'); } catch {}
+  { const now = Date.now(); let ch = false; for (const u in removed) if (!removed[u].manual && now - removed[u].at > REM_AUTO_TTL) { delete removed[u]; ch = true; } if (ch) save(REM_KEY, removed); }
+  const remReason = ch => removed[ch.url] ? removed[ch.url].r : '';
+  function removeCh(ch, r, manual) {
+    if (!ch) return;
+    const old = removed[ch.url];
+    removed[ch.url] = { n: ch.name, c: ch.countries[0] || '', r, at: Date.now(), manual: !!manual || !!(old && old.manual) };
+    save(REM_KEY, removed); renderRemoved();
+  }
+  function restoreCh(url) {
+    delete removed[url]; delete runtimeFail[url]; delete probeCache[url]; saveProbe(); save(REM_KEY, removed);
+    renderRemoved(); scheduleReasons(); refreshLists(); renderFavs();
+    // 戻した局はすぐ確かめ直し、見れれば一覧に出す
+    const ch = chByUrl.get(url);
+    if (ch) check(ch, true).then(() => { refreshLists(); renderFavs(); });
+  }
+  function renderRemoved() {
+    const ents = Object.entries(removed).sort((a, b) => b[1].at - a[1].at);
+    $('remCount').textContent = `（${ents.length}局）`;
+    $('remList').innerHTML = ents.length ? ents.map(([u, e], i) =>
+      `<div class="remrow"><div><b>${esc(e.n)}</b>${e.c ? '（' + esc(countryJa(e.c)) + '）' : ''}<br><span class="sub">${fmtDate(e.at)}・${e.manual ? '手で外した' : '自動で外した（3日後に確かめ直し）'}</span><br><span class="sub">理由：${esc(e.r)}</span></div><button type="button" data-restore="${i}">戻す</button></div>`).join('')
+      : '<p class="sub">外した局はありません。</p>';
+    remKeys = ents.map(([u]) => u);
+  }
+  let remKeys = [];
+  const fmtDate = t => { const d = new Date(t); return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const knownCh = ch => !!(probeCache[ch.url] || runtimeFail[ch.url] || remReason(ch));
+  const failReason = ch => remReason(ch) || runtimeFail[ch.url] || (probeCache[ch.url] && !probeCache[ch.url].ok && probeCache[ch.url].r) || '';
+  const isOk = ch => !remReason(ch) && !runtimeFail[ch.url] && probeCache[ch.url] && probeCache[ch.url].ok;
 
   // ---------- 画面: 国一覧 ----------
   function renderCountries() {
@@ -265,7 +311,7 @@
     const html = countries.filter(c => c.cands.length).filter(c => !q || c.ja.toLowerCase().includes(q) || c.en.toLowerCase().includes(q) || c.code.toLowerCase() === q)
       .map(c => {
         const okN = c.cands.filter(isOk).length;
-        const known = c.cands.filter(ch => probeCache[ch.url] || runtimeFail[ch.url]).length;
+        const known = c.cands.filter(ch => knownCh(ch)).length;
         const cnt = known === c.cands.length ? `<span class="cnt ok">${okN}局</span>` : known ? `<span class="cnt ok">${okN}局〜</span>` : `<span class="cnt">候補${c.cands.length}</span>`;
         return `<button type="button" data-c="${esc(c.key)}"><span class="flag">${esc(c.flag)}</span><span class="cn">${esc(c.ja)}${cnt}</span></button>`;
       }).join('');
@@ -288,9 +334,10 @@
   function targetState(t) {
     const list = targetChannels(t.id);
     const nd = noDirect.filter(e => (e.t || []).includes(t.id));
-    const ok = list.filter(isOk), pending = list.filter(ch => !probeCache[ch.url] && !runtimeFail[ch.url]);
+    const bf = bannedFast.filter(e => (e.t || []).includes(t.id));
+    const ok = list.filter(isOk), pending = list.filter(ch => !knownCh(ch));
     const bad = list.filter(ch => failReason(ch));
-    return { list, nd, ok, pending, bad };
+    return { list, nd, bf, ok, pending, bad };
   }
   function targetLines(t) {
     const st = targetState(t);
@@ -299,7 +346,8 @@
     if (st.pending.length) lines.push(`確認中：${st.pending.length}局`);
     for (const ch of st.bad) lines.push(`見れない：${ch.name}（${ch.via || '公開リスト'}・${countryJa(ch.countries[0])}）理由：${failReason(ch)}`);
     for (const e of st.nd) lines.push(`入れなかった：${e.n}（${e.svc}${e.c.length ? '・' + e.c.join('/') : ''}）理由：公式の直接の配信URLがなく、中継サーバーを通さないと再生できないため。`);
-    if (!st.list.length && !st.nd.length) lines.push(`見つかりませんでした。理由：無料チャンネル（Pluto TV・Samsung TV Plus・Plex・Roku、専門局一覧の取得日 ${singleSaved ? new Date(singleSaved).toLocaleDateString('ja-JP') : '不明'}）と公開リスト（iptv-org）に、` + (t.kind === 'show' ? `「${t.en}」だけを流す専門局がありませんでした。` : `「${t.en}」という局がありませんでした。`) + (t.id === 'jeannie' ? '（スペイン語版の「Mi Bella Genio」は元の作品の代わりにしていません）' : ''));
+    for (const e of st.bf) lines.push(`外した：${e.n}（${e.svc}${e.c.length ? '・' + e.c.join('/') : ''}）理由：${BANNED_REASON}`);
+    if (!st.list.length && !st.nd.length && !st.bf.length) lines.push(`見つかりませんでした。理由：無料チャンネル（Pluto TV・Samsung TV Plus・Plex・Roku、専門局一覧の取得日 ${singleSaved ? new Date(singleSaved).toLocaleDateString('ja-JP') : '不明'}）と公開リスト（iptv-org）に、` + (t.kind === 'show' ? `「${t.en}」だけを流す専門局がありませんでした。` : `「${t.en}」という局がありませんでした。`) + (t.id === 'jeannie' ? '（スペイン語版の「Mi Bella Genio」は元の作品の代わりにしていません）' : ''));
     else if (!st.ok.length && !st.pending.length) lines.unshift('この端末（日本）から映像が出る局はありませんでした。');
     return { st, lines };
   }
@@ -329,7 +377,7 @@
   let targetGen = 0;
   function checkTargets() {
     const gen = ++targetGen;
-    const list = [...new Set(WebTVSingle.TARGETS.flatMap(t => targetChannels(t.id)))].filter(ch => isStale(probeCache[ch.url]) && !runtimeFail[ch.url]);
+    const list = [...new Set(WebTVSingle.TARGETS.flatMap(t => targetChannels(t.id)))].filter(ch => isStale(probeCache[ch.url]) && !runtimeFail[ch.url] && !remReason(ch));
     const worker = async () => { while (gen === targetGen && list.length) { const ch = list.shift(); await check(ch, true); renderTargetsSoon(); } };
     for (let i = 0; i < Math.min(6, list.length); i++) worker();
     renderTargets(); autoStar();
@@ -343,6 +391,21 @@
     $('favList').innerHTML = items.map(ch => chItem(ch, countryJa(ch.countries[0]) + (ch.quality ? ' · ' + ch.quality : ''))).join('');
     $('favEmpty').hidden = items.length > 0;
     for (const ch of items) if (isStale(probeCache[ch.url]) && !inflight.has(ch.url)) check(ch, true).then(() => { if (failReason(ch)) renderFavs(); });
+  }
+  // 星が付いていても Pluto TV・Samsung TV Plus の局なら外す。同じ番組を別の所で見れる局があれば、そちらに星を付ける
+  function moveBannedFavs() {
+    const keep = [], moved = [];
+    for (const f of favs) {
+      if (!bannedSrc(f.url, f.name)) { keep.push(f); continue; }
+      const old = bannedFast.find(e => f.url.includes(e.id)) || null;
+      const show = WebTVSingle.norm((old && (old.p || old.s)) || f.name.replace(/pluto\s*tv|samsung\s*tv\s*plus/ig, ''));
+      const tg = old && old.t ? old.t : [];
+      const alt = chs.find(ch => !bannedSrc(ch.url, ch.name) && !favs.some(x => x.url === ch.url) && !keep.some(x => x.url === ch.url) &&
+        ((show && ch.show && WebTVSingle.norm(ch.full || ch.show) === show) || (tg.length && (ch.targets || []).some(t => tg.includes(t)) && ch.show)));
+      if (alt) { keep.push({ url: alt.url, name: alt.name, country: alt.countries[0] }); moved.push(`・${f.name} → ${alt.name}（星を付け替えました）`); }
+      else moved.push(`・${f.name} → 星を外しました（配信元が${bannedSrc(f.url, f.name)}のため。同じ番組を見れる別の局は見つかりませんでした）`);
+    }
+    if (moved.length) { favs = keep; save(FAV_KEY, favs); favMoved = favMoved.concat(moved); renderFavs(); scheduleReasons(); }
   }
   function toggleFav(ch) {
     const i = favs.findIndex(f => f.url === ch.url);
@@ -388,8 +451,8 @@
     renderChannels();
     // まだ確認していない局を先に、前回の結果が古い局はその後に（古い結果でも先に一覧に出しておく）
     const list = viewChannels();
-    const queue = [...list.filter(ch => !probeCache[ch.url] && !runtimeFail[ch.url]),
-                   ...list.filter(ch => probeCache[ch.url] && isStale(probeCache[ch.url]) && !runtimeFail[ch.url])];
+    const queue = [...list.filter(ch => !knownCh(ch)),
+                   ...list.filter(ch => probeCache[ch.url] && isStale(probeCache[ch.url]) && !runtimeFail[ch.url] && !remReason(ch))];
     const worker = async () => {
       while (gen === openGen && queue.length) {
         const ch = queue.shift();
@@ -406,7 +469,7 @@
     const isGenre = openKey.startsWith('g:');
     const list = viewChannels();
     const total = list.length;
-    const done = list.filter(ch => probeCache[ch.url] || runtimeFail[ch.url]).length;
+    const done = list.filter(ch => knownCh(ch)).length;
     const ok = list.filter(isOk);
     let excluded = 0;
     if (!isGenre && !cvGenre) { const c = countries.find(x => x.key === openKey.slice(2)); excluded = c ? c.excluded.length : 0; }
@@ -432,7 +495,7 @@
     $('genreList').innerHTML = GENRES.map(g => {
       const list = chs.filter(ch => ch.genres.has(g.id));
       const okN = list.filter(isOk).length;
-      const known = list.filter(ch => probeCache[ch.url] || runtimeFail[ch.url]).length;
+      const known = list.filter(ch => knownCh(ch)).length;
       const cnt = known ? `見れる${okN}局${known < list.length ? '〜' : ''}` : `候補${list.length}`;
       return `<button type="button" data-g="${g.id}">${esc(g.ja)}<span class="cnt">${cnt}</span></button>`;
     }).join('');
@@ -464,11 +527,13 @@
     updateFavNow();
     vmsg('読み込み中…');
     subSel = -1; $('subBtn').hidden = true; trReset();
+    wdLastT = -1; wdStill = 0; wdPlayed = 0;
     video.muted = false; video.volume = 1;
     const fail = why => {
       if (current !== ch) return;
       runtimeFail[ch.url] = '再生しようとしたところ失敗しました：' + why;
       probeCache[ch.url] = { ok: false, r: runtimeFail[ch.url], t: Date.now() }; saveProbe();
+      removeCh(ch, runtimeFail[ch.url], false);
       stopMedia();
       vmsg('この局は今見られません。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + runtimeFail[ch.url]);
       scheduleReasons(); refreshLists();
@@ -502,10 +567,30 @@
     clearTimeout(playTimer);
     runtimeFail[ch.url] = '再生しようとしたところ失敗しました：' + (MEDIA_ERR[video.error && video.error.code] || '原因不明のエラー') + '。';
     probeCache[ch.url] = { ok: false, r: runtimeFail[ch.url], t: Date.now() }; saveProbe();
+    removeCh(ch, runtimeFail[ch.url], false);
     stopMedia();
     vmsg('この局は今見られません。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + runtimeFail[ch.url]);
     scheduleReasons(); refreshLists();
   });
+  // ---------- 途中で止まる局の見張り ----------
+  // 少し映ってから止まる局（地域制限の「残念」画面など）は、見れた事にしない。止まったら理由を出して一覧から外す
+  function stopFail(ch, why) {
+    if (!ch || current !== ch) return;
+    runtimeFail[ch.url] = why;
+    probeCache[ch.url] = { ok: false, r: why, t: Date.now() }; saveProbe();
+    removeCh(ch, why, false);
+    stopMedia();
+    vmsg('この局は途中で止まりました。理由は「見れない局の理由」に追加し、一覧から外しました。\n' + why);
+    reasonsDirty = true; scheduleReasons(); refreshLists();
+  }
+  let wdLastT = -1, wdStill = 0, wdPlayed = 0;
+  video.addEventListener('ended', () => { if (current) stopFail(current, '再生を始めて少しで配信が終わりました。生放送が続かず、地域制限の画面（「残念」「Så synd!」など）で止められたと判断しました。'); });
+  setInterval(() => {
+    if (!current || video.paused || document.hidden) { wdStill = 0; return; }
+    if (video.currentTime !== wdLastT) { if (wdLastT >= 0 && video.currentTime > wdLastT) wdPlayed++; wdLastT = video.currentTime; wdStill = 0; return; }
+    if (++wdStill >= 15 && wdPlayed > 0) { wdStill = 0; stopFail(current, `再生を始めて約${wdPlayed}秒で映像が止まり、15秒たっても動きませんでした。地域制限の画面（「残念」「Så synd!」など）で止められたか、配信が止まったと判断しました。`); }
+  }, 1000);
+
   // ---------- 字幕 ----------
   // 選べる字幕：hls.js の字幕トラック（パソコン等）か、動画の textTracks（iPhone、放送字幕CC含む）
   let subSel = -1;
@@ -896,6 +981,7 @@
       const rows = [];
       for (const e of c.excluded) rows.push(`・${e.name}\n  理由：${e.reason}\n  URL：${e.url}`);
       for (const ch of c.cands) {
+        if (remReason(ch)) continue;   // 外した局は、まとめて上に出す
         const r = failReason(ch);
         if (r) rows.push(`・${ch.name}${ch.quality ? ` (${ch.quality})` : ''}\n  理由：${r}\n  URL：${ch.url}`);
       }
@@ -906,6 +992,15 @@
       const rows = noDirect.map(e => `・${e.n}（${e.svc}${e.c.length ? '・' + e.c.join('/') : ''}）${e.s ? ' 専門局：' + (e.p || e.s) : ''}\n  理由：${e.svc}は公式の直接の配信URLを公開しておらず、中継サーバー（地域制限をすり抜ける仕組み）を通さないと再生できないため入れていません。`);
       n += rows.length; blocks.unshift(`【専門局の候補のうち入れなかった局】${rows.length}局\n${rows.join('\n')}`);
     }
+    // 配信元が Pluto TV・Samsung TV Plus の局（日本向けに配信していないため最初から入れない）
+    if (bannedFast.length) {
+      const rows = bannedFast.map(e => `・${e.n}（${e.svc}${e.c.length ? '・' + e.c.join('/') : ''}）${e.s ? ' 専門局：' + (e.p || e.s) : ''}`);
+      n += rows.length; blocks.unshift(`【配信元が Pluto TV・Samsung TV Plus のため外した専門局の候補】${rows.length}局\n理由：${BANNED_REASON}\n${rows.join('\n')}`);
+    }
+    // 「見れない局」として外した局（日付つき。下の「外した局」から戻せる）
+    { const ents = Object.entries(removed);
+      if (ents.length) blocks.unshift(`【「見れない局」として外した局】${ents.length}局（「外した局」の所から戻せます）\n` + ents.map(([u, e]) => `・${e.n}　${fmtDate(e.at)}・${e.manual ? '手で外した' : '自動で外した'}\n  理由：${e.r}\n  URL：${u}`).join('\n')); }
+    if (favMoved.length) blocks.unshift(`【星を付け替えた局】\n${favMoved.join('\n')}`);
     // 翻訳できない局
     const trRows = Object.entries(trFail).map(([u, r]) => { const ch = chByUrl.get(u); return `・${ch ? ch.name : u}\n  理由：${r}\n  URL：${u}`; });
     if (trRows.length) blocks.unshift(`【日本語訳ができない局】${trRows.length}局\n${trRows.join('\n')}`);
@@ -1231,8 +1326,9 @@
     const N = WebTVSingle.norm;
     const byKey = new Map(d.countries.map(c => [c.key, c]));
     let added = false;
-    noDirect = [];
+    noDirect = []; bannedFast = [];
     for (const e of list) {
+      if (bannedSrc('', e.n, e.svc)) { bannedFast.push(e); continue; }   // Pluto TV・Samsung TV Plus は最初から入れない
       if (!e.direct) { noDirect.push(e); continue; }
       const u = plutoUrl(e.id);
       let ch = d.byUrl.get(u);
@@ -1302,6 +1398,8 @@
     countries = d.countries; chs = d.chs; chByUrl = d.byUrl;
     renderCountries(); renderGenres(); renderFavs(); renderReasons();
     if (openKey) renderChannels();
+    moveBannedFavs();
+    renderRemoved();
     checkTargets();
   }
 
@@ -1339,6 +1437,7 @@
     if (t.dataset.cg !== undefined) { cvGenre = t.dataset.cg; history.replaceState({ c: openKey }, '', '#c'); return openView(openKey); }
     if (t.dataset.play) { const ch = chs[+t.dataset.play]; if (ch) { rememberPos(t); play(ch); } return; }
     if (t.dataset.fav) { const ch = chs[+t.dataset.fav]; if (ch) toggleFav(ch); return; }
+    if (t.dataset.restore !== undefined) { const u = remKeys[+t.dataset.restore]; if (u) restoreCh(u); return; }
     if (t.dataset.save) return saveRecording(+t.dataset.save);
     if (t.dataset.del) return deleteRecording(+t.dataset.del);
     switch (t.id) {
@@ -1351,6 +1450,7 @@
       case 'recBtn': return rec ? stopRec() : startRec();
       case 'subBtn': r = cycleSub(); if (trOn) { trReset(); trAttach(false); } return r;
       case 'trBtn': return toggleTr();
+      case 'dropBtn': if (current) { const ch = current; removeCh(ch, '「見れないので外す」ボタンで外しました（止められた画面などで見られなかったため）。', true); scheduleReasons(); closePlayer(); } return;
       case 'trInfoCopy': return copyTrInfo();
       case 'fsExit': return setPseudoFs(false);
       case 'showHitBtn': return openGenre('single', $('search').value);

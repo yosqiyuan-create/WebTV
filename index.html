@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.14</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.16</span></span>
   </div>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
@@ -38,6 +38,7 @@
     <button id="favNow" class="icon" type="button" aria-label="お気に入り">☆</button>
     <button id="subBtn" type="button" hidden>字幕：オフ</button>
     <button id="trBtn" type="button">日本語訳：オフ</button>
+    <button id="dropBtn" type="button" class="drop">見れないので外す</button>
     <select id="trLang" class="trlang" aria-label="元の言語">
       <option value="auto">言語：自動</option>
       <option value="en">英語</option><option value="es">スペイン語</option><option value="fr">フランス語</option>
@@ -98,6 +99,12 @@
     <p id="cvInfo" class="muted"></p>
     <div id="chList" class="chlist"></div>
   </div>
+
+    <section class="removed">
+      <h2>外した局 <span id="remCount" class="muted"></span></h2>
+      <p class="muted">「見れないので外す」ボタンで外した局と、再生エラー・途中で止まったため自動で外した局です。理由と日付を出しています。間違って外した時は「戻す」を押すと一覧に戻ります。自動で外した局は、一時的な通信の不調かもしれないので3日後に自動で戻して確かめ直します。</p>
+      <div id="remList" class="remlist"></div>
+    </section>
 
     <section class="targets">
       <h2>探した作品・局の結果</h2>

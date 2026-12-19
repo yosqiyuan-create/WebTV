@@ -92,6 +92,10 @@ button.small{min-height:36px;font-size:13px;color:var(--mute)}
 .trtext span{display:-webkit-inline-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;max-width:100%;padding:1px 6px;line-height:1.3;background:rgba(0,0,0,.55);color:#fff;font-size:max(12px,6cqh);font-weight:600;border-radius:4px;white-space:pre-wrap}
 .trlang{background:var(--bg2,#222);color:inherit;border:1px solid #555;border-radius:8px;padding:6px 4px;font-size:14px;max-width:9em}
 .trtext span{direction:ltr;unicode-bidi:isolate}
+.remrow{display:flex;gap:8px;align-items:flex-start;justify-content:space-between;padding:8px 0;border-bottom:1px solid #333;font-size:14px}
+.remrow .sub{font-size:12px;color:var(--mute)}
+.remrow button{flex:none;padding:6px 12px}
+.pbar .drop{background:#5a2a2a}
 .trinfo{white-space:pre-wrap;font-size:13px;color:#ffe2a8}
 .trinfo button{font-size:12px;padding:3px 8px;margin-left:6px}
 .trtext.note span{color:#ffe2a8;font-weight:400}
