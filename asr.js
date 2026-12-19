@@ -101,7 +101,8 @@ async function toPcm16k(b, init) {
   else if (init) { bytes = new Uint8Array(init.length + b.length); bytes.set(init, 0); bytes.set(b, init.length); }
   else bytes = b;
   if (!bytes || bytes.length < 1000) return null;
-  if (!decodeCtx) decodeCtx = new (window.AudioContext || window.webkitAudioContext)();
+  // 本物の AudioContext を作るとiPhoneでは映像の音が止まることがあるので、音を出さない OfflineAudioContext で解読する
+  if (!decodeCtx) { const OC = window.OfflineAudioContext || window.webkitOfflineAudioContext; decodeCtx = new OC(1, 1, 44100); }
   const buf = await new Promise((res, rej) => {
     const p = decodeCtx.decodeAudioData(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), res, rej);
     if (p && p.then) p.then(res, rej);
@@ -154,6 +155,7 @@ async function loadWasm(onProg) {
     if (pos + part.length > info.size) throw new Error(`音声認識の部品 ${i}/${info.parts} の大きさが合いません（ファイルが壊れているか、別の版の部品が混ざっています）`);
     out.set(part, pos); pos += part.length;
     onProg(i, info.parts, false);
+    await new Promise(res => setTimeout(res, 120));   // 少しずつ読み込み、映像の通信と画面を止めない
   }
   if (pos !== info.size) throw new Error(`音声認識の部品をつないだ大きさが合いません（${pos} / ${info.size} バイト）。部品が足りないか壊れています`);
   if (info.sha256) {
@@ -175,13 +177,11 @@ async function loadPipe(onProg, onWasm) {
   pipeLoading = (async () => {
     const T = await import('./vendor/transformers.js');
     T.env.allowLocalModels = false;
-    const wasmBuf = await loadWasm(onWasm);
-    const wasmUrl = URL.createObjectURL(new Blob([wasmBuf], { type: 'application/wasm' }));
-    T.env.backends.onnx.wasm.wasmBinary = wasmBuf;
-    T.env.backends.onnx.wasm.wasmPaths = {
-      mjs: new URL('vendor/ort/ortwasm.mjs', location.href).href,
-      wasm: wasmUrl
-    };
+    // 部品は1つの入れ物につなぐだけにして、コピーを作らない（iPhoneのメモリを節約）
+    T.env.backends.onnx.wasm.wasmBinary = await loadWasm(onWasm);
+    T.env.backends.onnx.wasm.wasmPaths = { mjs: new URL('vendor/ort/ortwasm.mjs', location.href).href };
+    T.env.backends.onnx.wasm.numThreads = 1;   // iPhoneで落ちないよう1本だけで動かす
+    T.env.backends.onnx.wasm.proxy = false;
     const files = {};
     const progress_callback = p => {
       if (p && p.status === 'progress' && p.file) {
@@ -190,9 +190,7 @@ async function loadPipe(onProg, onWasm) {
         if (t) onProg(Math.min(99, Math.floor(l / t * 100)));
       }
     };
-    if (navigator.gpu) {
-      try { pipe = await T.pipeline('automatic-speech-recognition', 'onnx-community/whisper-base', { device: 'webgpu', dtype: { encoder_model: 'fp32', decoder_model_merged: 'q4' }, progress_callback }); return pipe; } catch {}
-    }
+    // iPhoneで落ちないよう、一番軽い whisper-tiny（8ビット）だけを使う。GPU（WebGPU）は大きな領域を使うので使わない
     try { pipe = await T.pipeline('automatic-speech-recognition', 'onnx-community/whisper-tiny', { device: 'wasm', dtype: 'q8', progress_callback }); }
     catch (e) { throw new Error('音声認識の部品は読み込めましたが、無料の音声認識モデル（whisper-tiny、Hugging Face から初回だけ約40MB）を読み込めませんでした：' + ((e && e.message) || e)); }
     return pipe;
@@ -224,6 +222,7 @@ export async function start(url, cb) {
     }
     catch (e) { throw new Fail('音声認識のデータを読み込めませんでした（' + ((e && e.message) || e) + '）。通信できる場所で、もう一度オンにしてください。'); }
     if (my !== run) return;
+    if (cb.onReady) cb.onReady();
     cb.onStatus('音声を聞き取っています。話し声が入ると日本語で出ます（数秒遅れます）。');
     let last = -1, first = true, init = null, lastText = '';
     while (my === run) {
@@ -236,11 +235,14 @@ export async function start(url, cb) {
       // 遅れないよう、新しい分の最後の2つだけ聞き取る
       for (const sg of fresh.slice(-2)) {
         if (my !== run) return;
+        while (my === run && cb.busy && cb.busy()) await sleep(1000);   // 映像が止まっている・読み込み中の間は待つ
+        if (my !== run) return;
         const { data } = await get(sg.url);
         last = sg.sn;
         let pcm = null;
         try { pcm = await toPcm16k(data, init); } catch {}
         if (!pcm || pcm.length < 8000) continue;
+        if (pcm.length > 16000 * 12) pcm = pcm.subarray(pcm.length - 16000 * 12);   // 1回に聞き取るのは最大12秒
         const out = await model(pcm, { task: 'transcribe', chunk_length_s: 30, return_timestamps: false });
         const text = clean(out && out.text);
         if (text && text !== lastText && my === run) { lastText = text; cb.onText(text); }

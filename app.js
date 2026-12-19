@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.11
+/* Web TV by Urushihara v1.0.12
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.11';
+  const VERSION = '1.0.12';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -612,9 +612,10 @@
   // 字幕の切り替わりの知らせが来ない端末もあるので、0.4秒ごとにも確かめる
   setInterval(() => { if (trOn && trTrack && !video.paused) onCue(); }, 400);
   function trReset() {
-    trLast = null; clearTimeout(trWait);
+    trLast = null; if (trWait > 0) clearInterval(trWait); trWait = 0;
     if (trTrack) { trTrack.removeEventListener('cuechange', onCue); trTrack = null; }
     if (asrMod) asrMod.stop();
+    try { localStorage.removeItem('webtv-asr-loading'); } catch {}   // 自分で閉じた時は「落ちた」とみなさない
     trMode = '';
     capReset();
   }
@@ -632,14 +633,12 @@
       list = textTracksList();
     }
     if (!list.length) {
-      // 字幕が無い局：少し待っても字幕が出てこなければ、音声を聞き取って訳す
+      // 字幕が無い局：映像が安定して再生されるまで待ち、それでも字幕が無ければ音声を聞き取って訳す
       if (trMode) return;
-      clearTimeout(trWait);
-      trNote('日本語訳の準備中…');
-      const ch = current;
-      trWait = setTimeout(() => { if (current === ch && trOn && !textTracksList().length && !trMode) startSpeech(ch); }, userAction ? 1500 : 3000);
+      waitSpeech(current);
       return;
     }
+    clearInterval(trWait); trWait = 0;
     if (trMode === 'speech' && asrMod) { asrMod.stop(); }
     // 自分で選んだ字幕があればそれを、なければ日本語以外の最初の字幕を訳す
     const sel = subSel >= 0 ? list.find(t => t.mode === 'showing') : null;
@@ -654,13 +653,59 @@
     trNote('日本語訳：字幕を訳して出します。');
     onCue();
   }
+  // 音声認識の読み込み中にアプリが落ちた時の目印。次に開いた時に見つけたら、この版では音声認識を使わない
+  const ASR_LOADING = 'webtv-asr-loading', ASR_CRASH = 'webtv-asr-crash';
+  let asrBlocked = '';
+  try {
+    const lf = localStorage.getItem(ASR_LOADING);
+    if (lf) { localStorage.removeItem(ASR_LOADING); if (lf === VERSION) localStorage.setItem(ASR_CRASH, VERSION); }
+    if (localStorage.getItem(ASR_CRASH) === VERSION) asrBlocked = '前回、音声認識の読み込み中にアプリが落ちました。映像を守るため、この版（v' + VERSION + '）では字幕のない局の音声認識を止めています。字幕のある局の日本語訳は使えます。';
+  } catch {}
+  const STABLE_SEC = 12;   // 映像がこの秒数続けて止まらずに再生できてから読み込む
+  let stableN = 0, lastT = -1;
+  video.addEventListener('waiting', () => { stableN = 0; });
+  video.addEventListener('stalled', () => { stableN = 0; });
+  function videoBusy() { return video.paused || video.readyState < 3 || video.seeking; }
+  async function declaredSubs(ch) {
+    const pc = probeCache[ch.url];
+    if (pc && pc.sub) return true;
+    try {
+      const r = await tfetch(ch.url, { cache: 'no-store' }, 5000);
+      if (r.ok) return /TYPE=SUBTITLES|TYPE=CLOSED-CAPTIONS|CLOSED-CAPTIONS="/.test((await r.text()).slice(0, 200000));
+    } catch {}
+    return false;
+  }
+  async function waitSpeech(ch) {
+    if (trWait) return;
+    if (asrBlocked) { trSetFail(ch, asrBlocked); return; }
+    stableN = 0; lastT = -1;
+    trWait = -1;
+    const subs = await declaredSubs(ch);
+    if (current !== ch || !trOn) { trWait = 0; return; }
+    if (subs) {
+      // 字幕がある局は字幕の翻訳だけを使う（音声認識は読み込まない）。字幕が届くのを待つ
+      trWait = 0; trNote('日本語訳：字幕が届くのを待っています…'); return;
+    }
+    trNote('日本語訳：映像が安定してから、音声を聞き取る準備をします…');
+    trWait = setInterval(() => {
+      if (current !== ch || !trOn || trMode) { clearInterval(trWait); trWait = 0; return; }
+      if (textTracksList().length) { clearInterval(trWait); trWait = 0; trAttach(false); return; }
+      if (videoBusy() || video.currentTime === lastT) { stableN = 0; lastT = video.currentTime; return; }
+      lastT = video.currentTime;
+      if (++stableN >= STABLE_SEC) { clearInterval(trWait); trWait = 0; startSpeech(ch); }
+    }, 1000);
+  }
   async function startSpeech(ch) {
     trMode = 'speech';
     try {
       asrMod = asrMod || await import('./asr.js');
     } catch (e) { trMode = ''; return trSetFail(ch, '音声を聞き取る仕組みを読み込めませんでした（' + ((e && e.message) || e) + '）。'); }
-    if (current !== ch || !trOn) return;
+    if (current !== ch || !trOn) { trMode = ''; return; }
+    try { localStorage.setItem(ASR_LOADING, VERSION); } catch {}
+    const done = () => { try { localStorage.removeItem(ASR_LOADING); } catch {} };
     asrMod.start(ch.url, {
+      busy: videoBusy,
+      onReady: done,
       onStatus: m => { if (current === ch && trOn) trNote(m); },
       onText: async text => {
         if (current !== ch || !trOn) return;
@@ -668,7 +713,7 @@
         try { ja = await translate(text, ''); } catch {}
         if (current === ch && trOn) { capPush(ja); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
       },
-      onFail: reason => { if (current === ch) { trMode = ''; trSetFail(ch, reason); } }
+      onFail: reason => { done(); if (current === ch) { trMode = ''; trSetFail(ch, reason); } }
     });
   }
   function onCue() {
