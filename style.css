@@ -116,3 +116,7 @@ body.pseudofs{overflow:hidden}
 .trow.ok{border-color:var(--ok)}
 .trow.ok .st{color:#bff3df}
 h2 .small{margin-left:8px;vertical-align:middle}
+.summary #summary p{margin:4px 0;font-size:14px;line-height:1.5}
+.summary .sumtop{font-weight:700;font-size:15px}
+.summary details summary{cursor:pointer;margin:6px 0;color:var(--mute)}
+.glist button.more{font-size:13px;font-weight:400}

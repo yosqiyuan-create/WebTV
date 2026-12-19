@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.18</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.19</span></span>
   </div>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
@@ -67,7 +67,7 @@
 
     <section id="recSection" hidden>
       <h2>録画したもの</h2>
-      <p class="muted">「ファイルに保存」を押すと、iPhoneの「ファイル」や写真などに保存できます。</p>
+      <p class="muted">「ファイルに保存」を押すと、iPhoneでは「ファイル」や写真などに、Androidでは「ダウンロード/WebTV」に保存できます。</p>
       <div id="recList" class="reclist"></div>
     </section>
 
@@ -77,14 +77,24 @@
     </section>
 
     <section>
-      <h2>国を選ぶ</h2>
+      <h2>言語で探す</h2>
+      <div id="langList" class="glist"></div>
+    </section>
+
+    <section>
+      <h2>国を選ぶ（アメリカが先頭）</h2>
       <input id="search" type="search" placeholder="国名・番組名で探す（例：アメリカ、X-Files）" autocomplete="off">
       <div id="showHit"></div>
       <div id="countryList" class="clist"></div>
     </section>
 
 
-    <footer>局の一覧は iptv-org（無料・公開データ）を使っています。有料API・ポイント制は使っていません。</footer>
+    <section class="summary">
+      <h2>残った局の数</h2>
+      <div id="summary"></div>
+    </section>
+
+    <footer>局の一覧は iptv-org（国別・分類別・言語別）と Free-TV/IPTV（無料・公開データ）を全部足して使っています。有料API・ポイント制は使っていません。</footer>
   </div>
 
   <!-- 国の画面 -->
