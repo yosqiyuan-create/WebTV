@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.13
+/* Web TV by Urushihara v1.0.14
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.13';
+  const VERSION = '1.0.14';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -624,12 +624,26 @@
   function trSetFail(ch, reason) {
     if (!ch) return;
     trFail[ch.url] = reason; scheduleReasons();
-    if (current === ch && trOn) { capReset(); trShow('日本語訳ができません：' + reason, true); }
+    if (current === ch && trOn) { capReset(); trShow('日本語訳ができません：' + reason, true); showTrInfo(ch); }
+  }
+  // 再生中の局の「日本語訳ができない理由」を映像の下に全文で出す（全文コピーできる。映像は止めない）
+  function showTrInfo(ch) {
+    const r = ch && trFail[ch.url];
+    $('trInfo').hidden = !(r && trOn && current === ch);
+    if (r) $('trInfoText').textContent = `日本語訳ができない理由（${ch.name}）：${r}`;
+  }
+  async function copyTrInfo() {
+    const t = $('trInfoText').textContent; let ok = false;
+    try { await navigator.clipboard.writeText(t); ok = true; } catch {}
+    if (!ok) { try { const ta = document.createElement('textarea'); ta.value = t; document.body.appendChild(ta); ta.select(); ok = document.execCommand('copy'); ta.remove(); } catch {} }
+    $('trInfoCopy').textContent = ok ? 'コピーしました' : 'コピーできませんでした';
+    setTimeout(() => { $('trInfoCopy').textContent = '全文コピー'; }, 3000);
   }
   // 字幕の切り替わりの知らせが来ない端末もあるので、0.4秒ごとにも確かめる
   setInterval(() => { if (trOn && trTrack && !video.paused) onCue(); }, 400);
   function trReset() {
     trLast = null; if (trWait > 0) clearInterval(trWait); trWait = 0;
+    $('trInfo').hidden = true;
     if (trTrack) { trTrack.removeEventListener('cuechange', onCue); trTrack = null; }
     if (asrMod) asrMod.stop();
     try { localStorage.removeItem('webtv-asr-loading'); } catch {}   // 自分で閉じた時は「落ちた」とみなさない
@@ -711,7 +725,16 @@
   let stableN = 0, lastT = -1;
   video.addEventListener('waiting', () => { stableN = 0; });
   video.addEventListener('stalled', () => { stableN = 0; });
-  function videoBusy() { return video.paused || video.readyState < 3 || video.seeking; }
+  // 映像が重い（止まっている・読み込み待ち・コマ落ちが増えている）間は、音声認識の読み込みを止めて映像を先にする
+  let dropLast = 0, dropAt = 0;
+  function videoBusy() {
+    if (video.paused || video.readyState < 3 || video.seeking) return true;
+    try {
+      const q = video.getVideoPlaybackQuality && video.getVideoPlaybackQuality();
+      if (q) { const d = q.droppedVideoFrames || 0; if (d - dropLast > 5) dropAt = Date.now(); dropLast = d; }
+    } catch {}
+    return Date.now() - dropAt < 3000;
+  }
   async function declaredSubs(ch) {
     const pc = probeCache[ch.url];
     if (pc && pc.sub) return true;
@@ -818,7 +841,7 @@
   updateTrBtn();
 
   function refreshLists() { if (openKey) renderChannels(); else { renderFavs(); renderCountries(); renderGenres(); } }
-  function closePlayer() { setPseudoFs(false); trReset(); if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); restorePos(); }
+  function closePlayer() { $('trInfo').hidden = true; setPseudoFs(false); trReset(); if (rec) stopRec(); stopMedia(); current = null; $('playerBox').hidden = true; document.body.classList.remove('watching'); vmsg(''); refreshLists(); restorePos(); if (reasonsDirty) scheduleReasons(); }
   // 局を選んだ時の一覧の位置を覚え、閉じたら同じ位置（選んだ局が見える所）へ戻す
   let returnPos = null;
   function rememberPos(btn) {
@@ -858,7 +881,14 @@
 
   // ---------- 見れない局の理由（全文） ----------
   let reasonTimer = 0;
-  function scheduleReasons() { clearTimeout(reasonTimer); reasonTimer = setTimeout(renderReasons, 500); }
+  // 見れない局の理由（長い全文）を作り直すと画面が一瞬止まるので、映像を再生している間は後回しにし、閉じた時・一時停止した時に作る
+  let reasonsDirty = false;
+  function scheduleReasons() {
+    clearTimeout(reasonTimer);
+    if (current && !video.paused) { reasonsDirty = true; return; }
+    reasonsDirty = false; reasonTimer = setTimeout(renderReasons, 500);
+  }
+  video.addEventListener('pause', () => { if (reasonsDirty) scheduleReasons(); });
   function renderReasons() {
     let n = 0;
     const blocks = [];
@@ -1321,6 +1351,7 @@
       case 'recBtn': return rec ? stopRec() : startRec();
       case 'subBtn': r = cycleSub(); if (trOn) { trReset(); trAttach(false); } return r;
       case 'trBtn': return toggleTr();
+      case 'trInfoCopy': return copyTrInfo();
       case 'fsExit': return setPseudoFs(false);
       case 'showHitBtn': return openGenre('single', $('search').value);
       case 'favView': return openGenre('fav');
