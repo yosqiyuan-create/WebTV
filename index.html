@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.25</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.26</span></span>
   </div>
   <button id="errBtn" class="update errbtn" type="button">エラー</button>
   <button id="updateBtn" class="update" type="button">更新</button>
@@ -105,7 +105,6 @@
       <div id="summary"></div>
     </section>
 
-    <footer>局の一覧は iptv-org（国別・分類別・言語別）と Free-TV/IPTV（無料・公開データ）を全部足して使っています。有料API・ポイント制は使っていません。</footer>
   </div>
 
   <!-- 国の画面 -->
@@ -124,15 +123,10 @@
 
     <section class="removed">
       <h2>外した局 <span id="remCount" class="muted"></span></h2>
-      <p class="muted">「見れないので外す」ボタンで外した局と、再生エラー・途中で止まったため自動で外した局です。理由は「エラー」ボタンの中にあります。間違って外した時は「戻す」を押すと一覧に戻ります。自動で外した局は、一時的な通信の不調かもしれないので3日後に自動で戻して確かめ直します。</p>
       <div id="remList" class="remlist"></div>
     </section>
 
-    <section class="targets">
-      <h2>探した作品・局の結果</h2>
-      <p class="muted">頼まれた作品の専門局と局を、無料チャンネル（Pluto TV・Samsung TV Plus・Plex・Roku）と公開リスト（iptv-org）から探し、この端末で映像が出るか確認した結果です。見つからなかった理由・見れなかった理由は「エラー」ボタンの中に全文あります。</p>
-      <div id="targetList" class="tlist"></div>
-    </section>
+    <div id="targetList" hidden></div>
 
 </main>
 

@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.25
+/* Web TV by Urushihara v1.0.26
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.25';
+  const VERSION = '1.0.26';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -239,15 +239,46 @@
     [/music|mtv|hits|radio|vevo|concert|jazz|country music|retro music/i, 'music'], [/drama|series|novela|classic tv|retro tv|tv land|heartland/i, 'drama'],
     [/comedy|entertainment|fun|game show|buzzr|reality|lifestyle|talk/i, 'variety']];
   function parseGenres(text) {
-    const map = new Map(); let gs = null;
+    const map = new Map(); let gs = null, cs = null;
+    catMap = new Map();
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.trim(); if (!line) continue;
-      if (line.startsWith('#EXTINF')) { const m = line.match(/group-title="([^"]*)"/); gs = m ? m[1].split(';').map(x => CAT_TO_GENRE[x.trim()]).filter(Boolean) : []; continue; }
+      if (line.startsWith('#EXTINF')) { const m = line.match(/group-title="([^"]*)"/); cs = m ? m[1].split(';').map(x => x.trim()).filter(x => x && x !== 'Undefined') : []; gs = cs.map(x => CAT_TO_GENRE[x]).filter(Boolean); continue; }
       if (line.startsWith('#')) continue;
       if (gs && gs.length) { let set = map.get(line); if (!set) map.set(line, set = new Set()); gs.forEach(g => set.add(g)); }
-      gs = null;
+      if (cs && cs.length) { const a = catMap.get(line) || []; for (const c of cs) if (!a.includes(c)) a.push(c); catMap.set(line, a); }
+      gs = null; cs = null;
     }
     return map;
+  }
+  let catMap = new Map();   // 配信URL → iptv-org の分類名（局の説明に使う）
+
+  // ---------- 局の日本語の1行説明（番組表ではなく、何の局か） ----------
+  const CAT_DESC = [['Kids', '子供向け'], ['Animation', 'アニメ専門'], ['Weather', '天気専門'], ['Business', '経済ニュース専門'], ['News', 'ニュース専門'],
+    ['Sports', 'スポーツ専門'], ['Movies', '映画専門'], ['Series', 'ドラマ専門'], ['Music', '音楽専門'], ['Comedy', 'お笑い専門'], ['Documentary', 'ドキュメンタリー専門'],
+    ['Cooking', '料理専門'], ['Travel', '旅行専門'], ['Outdoor', 'アウトドア専門'], ['Auto', '車専門'], ['Science', '科学専門'], ['Shop', '通販の局'],
+    ['Legislative', '議会中継の局'], ['Religious', '宗教の局'], ['Education', '教育の局'], ['Culture', '文化・芸術の局'], ['Lifestyle', '暮らし・趣味の局'],
+    ['Family', '家族向け'], ['Relax', '癒やしの映像の局'], ['Classic', '昔の番組の局'], ['Entertainment', '娯楽の局'], ['Public', '公共放送']];
+  const GENRE_DESC = { news: 'ニュース専門', sports: 'スポーツ専門', movie: '映画専門', drama: 'ドラマ専門', music: '音楽専門', variety: '娯楽の局' };
+  const OLD_RE = /classic|retro|vintage|nostalg|oldies|golden|antenna tv|metv|me tv|fetv|tv land|decades|cozi|heroes ?& ?icons|rewind|throwback/i;
+  const isUsLocal = ch => ch.countries.includes('United States') && (/^[KW][A-Z]{2,3}(-?(DT|TV|CD|LD|CA))?\d*\b/.test(ch.name) || /^[kw][a-z]{2,3}(dt|tv|cd|ld|ca)?\d*\.us$/.test(ch.tid || ''));
+  function chDesc(ch) {
+    if (ch.show) return `「${ch.show}」専門`;
+    if (ch.origin) return '昔のドラマを放送する局';
+    if (ch.fb) return ch.fb === 'pro' ? 'アメフト（プロ）の局' : ch.fb === 'college' ? '大学スポーツ・アメフトの局' : 'アメフト（プロ・大学）の局';
+    const cats = catMap.get(ch.url) || (ch.xcat ? ch.xcat.split(';').map(x => x.trim()) : []);
+    const local = isUsLocal(ch), old = OLD_RE.test(ch.name);
+    for (const [c, d] of CAT_DESC) if (cats.includes(c)) {
+      if (c === 'News' && local) return 'アメリカの地方ニュース局';
+      if (c === 'Movies' && old) return '昔の映画専門';
+      if (c === 'Series' && old) return '昔のドラマ専門';
+      return d;
+    }
+    if (local) return 'アメリカの地方局';
+    for (const g of ['news', 'sports', 'movie', 'drama', 'music', 'variety']) if (ch.genres.has(g)) return g === 'drama' && old ? '昔のドラマ専門' : g === 'movie' && old ? '昔の映画専門' : GENRE_DESC[g];
+    if (old) return '昔の番組の局';
+    const cj = ch.countries[0] === 'United States' ? 'アメリカ' : countryJa(ch.countries[0] || '');
+    return cats.includes('General') ? `${cj}の総合局` : `${cj}の局`;
   }
 
   // ---------- 言語 ----------
@@ -521,7 +552,7 @@
     const playing = current && current.url === ch.url ? ' playing' : '';
     const st = chState(ch);
     const stb = st === 'hide' ? '' : `<span class="stb st-${st}">${st === 'unk' && inflight.has(ch.url) ? '確認中' : ST_JA[st]}</span>`;
-    return `<div class="ch${playing} is-${st}"><button type="button" class="play" data-play="${ch.i}">${logo}<span><span class="nm">${stb}${esc(ch.name)}${probeCache[ch.url] && probeCache[ch.url].sub ? '<span class="badge">字幕</span>' : ''}</span><span class="sub">${esc(sub)}</span></span></button><button type="button" class="icon" data-fav="${ch.i}" aria-label="お気に入り">${fav ? '★' : '☆'}</button></div>`;
+    return `<div class="ch${playing} is-${st}"><button type="button" class="play" data-play="${ch.i}">${logo}<span><span class="nm">${stb}${esc(ch.name)}${probeCache[ch.url] && probeCache[ch.url].sub ? '<span class="badge">字幕</span>' : ''}</span><span class="sub">${esc(chDesc(ch))}</span></span></button><button type="button" class="icon" data-fav="${ch.i}" aria-label="お気に入り">${fav ? '★' : '☆'}</button></div>`;
   }
   const subText = ch => [ch.show ? '専門局：' + (ch.full && ch.full.length > ch.show.length ? ch.full : ch.show) : (ch.origin ? '元の作品を放送する局' : ''), ch.via || '', [...ch.genres].filter(g => g !== 'single' || !ch.show).map(genreJa).join('・'), ch.quality, ch.part ? '放送時間限定あり' : ''].filter(Boolean).join(' · ') || 'ライブ';
   const countryJa = key => (countries.find(c => c.key === key) || { ja: key }).ja;
@@ -694,8 +725,7 @@
     if (!isGenre && !cvGenre) { const c = countries.find(x => x.key === openKey.slice(2)); excluded = c ? c.excluded.length : 0; }
     $('cvBar').style.width = (total ? done / total * 100 : 100) + '%';
     $('cvProgress').hidden = done >= total;
-    $('cvInfo').textContent = stLine(n) + (done < total ? '（確かめ中。確かめ終わった局から印が変わります。どの局も押して開けます）' : '。どの局も押して開けます。') +
-      (excluded ? `ほかに最初から入れなかった局が${excluded}局あります（理由は下の「見れない局の理由」）。` : '');
+    $('cvInfo').textContent = stLine(n) + (done < total ? '（確かめ中）' : '');
     $('cvStatus').innerHTML = [['all', `全部 ${n.all}`], ['ok', `見れた局だけ ${n.ok}`], ['unk', `まだ確かめてない局 ${n.unk}`], ['ng', `見れなかった局 ${n.ng}`]]
       .map(([k, t]) => `<button type="button" data-st="${k}" class="${cvStatus === k ? 'on' : ''}">${esc(t)}</button>`).join('');
     const shown = cvStatus === 'all' ? list : list.filter(ch => chState(ch) === cvStatus);
@@ -753,7 +783,7 @@
       .filter(x => x.r.known).sort((a, b) => b.r.ok - a.r.ok);
     el.innerHTML = `<p class="sumtop">全体：${stLine(stCount(chs))}</p>` + rows.map(r => `<p>${esc(r)}</p>`).join('') +
       `<details${per.length ? '' : ' hidden'}><summary>確かめた国ごとの数（${per.length}か国）</summary>${per.map(x => `<p>${esc(fmt(x.r))}</p>`).join('')}</details>` +
-      `<p class="muted">まだ開いていない国は、開くと確認が始まり、ここの数が増えていきます。確認した結果と日付は端末に覚えておきます（30日まで）。</p>`;
+      '';
   }
   function goHome() {
     openKey = null; openGen++;
@@ -1899,7 +1929,7 @@
       (info && info.at === saved && saved && info.added != null ? `・前回から新しく増えた局 ${info.added}局 / なくなった局 ${info.removed}局` : '') +
       '。6時間ごとに自動で最新にし、見れなかった局も6時間ごとに確認し直します。';
     if (fetchErr) t = `端末に保存した一覧（${when}）で表示しています。\n` + t;
-    $('dataInfo').textContent = t;
+    $('dataInfo').textContent = ''; $('dataInfo').hidden = true;   // 長い表記は画面に出さない
   }
   async function updateAll() {
     const btn = $('updateBtn');
