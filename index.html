@@ -20,10 +20,19 @@
   <div class="title">
     <img src="icons/icon192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.23</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.25</span></span>
   </div>
+  <button id="errBtn" class="update errbtn" type="button">エラー</button>
   <button id="updateBtn" class="update" type="button">更新</button>
 </header>
+
+<!-- エラー：「エラー」ボタンを押した時だけ全文を出す（もう一度押すと消す） -->
+<section id="errPanel" class="errpanel" hidden>
+  <h2>エラー <span id="reasonCount" class="muted"></span></h2>
+  <button id="copyBtn" type="button" class="copy">全文コピー</button>
+  <span id="copyDone" class="muted" hidden>コピーしました</span>
+  <textarea id="reasonText" readonly rows="16"></textarea>
+</section>
 
 <section id="playerBox" class="player" hidden>
   <div class="vwrap" id="vwrap">
@@ -115,23 +124,16 @@
 
     <section class="removed">
       <h2>外した局 <span id="remCount" class="muted"></span></h2>
-      <p class="muted">「見れないので外す」ボタンで外した局と、再生エラー・途中で止まったため自動で外した局です。理由と日付を出しています。間違って外した時は「戻す」を押すと一覧に戻ります。自動で外した局は、一時的な通信の不調かもしれないので3日後に自動で戻して確かめ直します。</p>
+      <p class="muted">「見れないので外す」ボタンで外した局と、再生エラー・途中で止まったため自動で外した局です。理由は「エラー」ボタンの中にあります。間違って外した時は「戻す」を押すと一覧に戻ります。自動で外した局は、一時的な通信の不調かもしれないので3日後に自動で戻して確かめ直します。</p>
       <div id="remList" class="remlist"></div>
     </section>
 
     <section class="targets">
       <h2>探した作品・局の結果</h2>
-      <p class="muted">頼まれた作品の専門局と局を、無料チャンネル（Pluto TV・Samsung TV Plus・Plex・Roku）と公開リスト（iptv-org）から探し、この端末で映像が出るか確認した結果です。全文は下の「見れない局の理由」にも入っています。</p>
+      <p class="muted">頼まれた作品の専門局と局を、無料チャンネル（Pluto TV・Samsung TV Plus・Plex・Roku）と公開リスト（iptv-org）から探し、この端末で映像が出るか確認した結果です。見つからなかった理由・見れなかった理由は「エラー」ボタンの中に全文あります。</p>
       <div id="targetList" class="tlist"></div>
     </section>
 
-    <section class="reasons">
-      <h2>見れない局の理由 <span id="reasonCount" class="muted"></span></h2>
-      <p class="muted">一覧に出していない局と、その理由の全文です。国を開くと、その国の確認結果がここに足されます。</p>
-      <button id="copyBtn" type="button" class="copy">全文コピー</button>
-      <span id="copyDone" class="muted" hidden>コピーしました</span>
-      <textarea id="reasonText" readonly rows="14"></textarea>
-    </section>
 </main>
 
 <script src="vendor/hls.js"></script>
