@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.28
+/* Web TV by Urushihara v1.0.29
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.28';
+  const VERSION = '1.0.29';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'

@@ -20,7 +20,7 @@
   <div class="title">
     <img src="icons/icon192.png" alt="" width="36" height="36">
     <h1>Web TV</h1>
-    <span class="byline">by Urushihara <span id="version">v1.0.28</span></span>
+    <span class="byline">by Urushihara <span id="version">v1.0.29</span></span>
   </div>
   <button id="errBtn" class="update errbtn" type="button">エラー</button>
   <button id="updateBtn" class="update" type="button">更新</button>
@@ -72,6 +72,13 @@
   <!-- メイン画面 -->
   <div id="home">
     <section>
+      <h2>国を選ぶ（アメリカが先頭）</h2>
+      <input id="search" type="search" placeholder="国名・番組名で探す（例：アメリカ、X-Files）" autocomplete="off">
+      <div id="showHit"></div>
+      <div id="countryList" class="clist"></div>
+    </section>
+
+    <section>
       <h2>★ お気に入り <button id="favView" type="button" class="small">星の局だけを一覧で見る</button></h2>
       <div id="favList" class="chlist"></div>
       <p id="favEmpty" hidden></p>
@@ -95,12 +102,6 @@
 
 
 
-    <section>
-      <h2>国を選ぶ（アメリカが先頭）</h2>
-      <input id="search" type="search" placeholder="国名・番組名で探す（例：アメリカ、X-Files）" autocomplete="off">
-      <div id="showHit"></div>
-      <div id="countryList" class="clist"></div>
-    </section>
 
   </div>
 
