@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.27
+/* Web TV by Urushihara v1.0.28
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.27';
+  const VERSION = '1.0.28';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -512,6 +512,8 @@
   }
   function renderRemoved() {
     const ents = Object.entries(removed).sort((a, b) => b[1].at - a[1].at);
+    remKeys = ents.map(([u]) => u);
+    if (!$('remList')) return;   // 「外した局」の一覧は画面に出さない
     $('remCount').textContent = `（${ents.length}局）`;
     $('remList').innerHTML = ents.length ? ents.map(([u, e], i) =>
       `<div class="remrow"><div><b>${esc(e.n)}</b>${e.c ? '（' + esc(countryJa(e.c)) + '）' : ''}<br><span class="sub">${fmtDate(e.at)}・${e.manual ? '手で外した' : '自動で外した（3日後に確かめ直し）'}</span></div><button type="button" data-restore="${i}">戻す</button></div>`).join('')
@@ -629,7 +631,7 @@
   function renderFavs() {
     const items = favs.map(f => chByUrl.get(f.url)).filter(Boolean).filter(ch => !isManual(ch));
     $('favList').innerHTML = items.map(ch => chItem(ch, countryJa(ch.countries[0]) + (ch.quality ? ' · ' + ch.quality : ''))).join('');
-    $('favEmpty').hidden = items.length > 0;
+    $('favEmpty').hidden = true;
     for (const ch of items) if ((needRecheck(ch) || !knownCh(ch)) && !inflight.has(ch.url)) check(ch, true).then(() => renderFavs());
   }
   // 星が付いていても Pluto TV・Samsung TV Plus の局なら外す。同じ番組を別の所で見れる局があれば、そちらに星を付ける
