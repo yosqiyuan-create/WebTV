@@ -45,6 +45,7 @@
     { id: 'stadium', ja: 'Stadium', en: 'Stadium', kind: 'station', g: 'sports', fb: 'both', re: /^stadium$/i },
     { id: 'fubo', ja: 'Fubo Sports Network', en: 'Fubo Sports Network', kind: 'station', g: 'sports', fb: 'pro', re: /^fubo sports( network)?( hd)?$/i },
     { id: 'sgrid', ja: 'SportsGrid', en: 'SportsGrid', kind: 'station', g: 'sports', fb: 'pro', re: /^sportsgrid$/i },
+    { id: 'accdn', ja: 'ACC Digital Network', en: 'ACC Digital Network', kind: 'station', g: 'sports', fb: 'college', re: /^acc digital network\b/i },
     { id: 'acc', ja: 'ACC Network', en: 'ACC Network', kind: 'station', g: 'sports', fb: 'college', re: /^acc network\b/i },
     { id: 'btn', ja: 'Big Ten Network', en: 'Big Ten Network', kind: 'station', g: 'sports', fb: 'college', re: /^big ten network\b|^btn( hd)?$/i },
     { id: 'sec', ja: 'SEC Network', en: 'SEC Network', kind: 'station', g: 'sports', fb: 'college', re: /^sec network\b/i },
@@ -94,7 +95,10 @@
   }
 
   // 局名・番組名が「探した作品・局」に当たるか
+  // 名前を合わせる前に、後ろの画質表示「(1080p)」「(720p)」や「[Not 24/7]」などの印を取る（専門局・探した局の全部に効く）
+  const clean = t => String(t || '').replace(/\s*\[[^\]]*\]/g, '').replace(/\s*\((\d{3,4}[pi]|\d{3,4}p\d*|HD|SD|FHD|UHD|4K)\)/gi, '').replace(/\s+/g, ' ').trim();
   function targetsOf(name, show, full) {
+    name = clean(name); show = clean(show); full = clean(full);
     const out = [];
     for (const t of TARGETS) {
       if (t.not && t.not.test(name)) continue;
@@ -141,6 +145,6 @@
     return [...byKey.values()];
   }
 
-  root.WebTVSingle = { classify, norm, targetsOf, TARGETS, SERVICES };
+  root.WebTVSingle = { classify, norm, targetsOf, TARGETS, SERVICES, clean };
   if (typeof module !== 'undefined') module.exports = root.WebTVSingle;
 })(typeof window !== 'undefined' ? window : globalThis);

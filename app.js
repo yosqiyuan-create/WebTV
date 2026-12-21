@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.26
+/* Web TV by Urushihara v1.0.27
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.26';
+  const VERSION = '1.0.27';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -168,6 +168,9 @@
       let quality = '';
       title = title.replace(/\s*\((\d{3,4}[pi])\)/, (_, q) => { quality = q; return ''; }).trim();
       let reason = staticReason(url, info.attrs, labels, title);
+      // 探した局・専門局（NFL Channel・CBS Sports HQ・昔のドラマの専門局など）は、Pluto TV 経由でも公式の直接URLで一覧に出す（見れなければ「見れなかった」の印）
+      let plutoOk = false;
+      if (reason && reason.startsWith('配信元がPluto TV') && /pluto\.tv\//.test(url) && WebTVSingle.targetsOf(title, '', '').length) { reason = staticReason(url, info.attrs, labels, 'x', true); plutoOk = !reason; }
       // 地域制限の印がある局は、ほかに問題がなければ「見れなかった（地域制限）」の印を付けて一覧に残す（確かめはしない。開いて映れば「見れた」に直す）
       let geo = '';
       if (reason === GEO_REASON && !staticReason(url, info.attrs, labels.filter(l => l !== 'Geo-blocked'), title)) { geo = reason; reason = ''; }
@@ -189,6 +192,7 @@
         if (!ch) {
           ch = { i: list.length, url, name: title, logo: info.attrs['tvg-logo'] || '', quality, part: labels.includes('Not 24/7'), countries: [], genres: new Set(), tid, langs: langMap.get(fnv(line)) || [] };
           if (geo) ch.geo = geo;
+          if (plutoOk) ch.via = 'Pluto TV';
           if (info.attrs['x-cat']) ch.xcat = info.attrs['x-cat'];
           if (ft) { ch.via = 'Free-TV'; ch.ft = true; if (info.attrs['x-genre']) ch.ftg = info.attrs['x-genre']; }
           byUrl.set(url, ch); list.push(ch);
@@ -263,9 +267,10 @@
   const OLD_RE = /classic|retro|vintage|nostalg|oldies|golden|antenna tv|metv|me tv|fetv|tv land|decades|cozi|heroes ?& ?icons|rewind|throwback/i;
   const isUsLocal = ch => ch.countries.includes('United States') && (/^[KW][A-Z]{2,3}(-?(DT|TV|CD|LD|CA))?\d*\b/.test(ch.name) || /^[kw][a-z]{2,3}(dt|tv|cd|ld|ca)?\d*\.us$/.test(ch.tid || ''));
   function chDesc(ch) {
-    if (ch.show) return `「${ch.show}」専門`;
+    if (ch.show) { const c0 = ch.countries[0]; return `「${ch.show}」専門` + (c0 && c0 !== 'United States' ? `（${countryJa(c0)}向け）` : ''); }
     if (ch.origin) return '昔のドラマを放送する局';
-    if (ch.fb) return ch.fb === 'pro' ? 'アメフト（プロ）の局' : ch.fb === 'college' ? '大学スポーツ・アメフトの局' : 'アメフト（プロ・大学）の局';
+    if (ch.fb) { const c0 = ch.countries[0], w = c0 && c0 !== 'United States' ? `（${countryJa(c0)}向け）` : '';
+      return (ch.fb === 'pro' ? 'アメフト（プロ）の局' : ch.fb === 'college' ? '大学スポーツ・アメフトの局' : 'アメフト（プロ・大学）の局') + w; }
     const cats = catMap.get(ch.url) || (ch.xcat ? ch.xcat.split(';').map(x => x.trim()) : []);
     const local = isUsLocal(ch), old = OLD_RE.test(ch.name);
     for (const [c, d] of CAT_DESC) if (cats.includes(c)) {
@@ -354,8 +359,8 @@
     return '';
   }
   const GEO_REASON = '地域制限（Geo-blocked）があり、その国の中からしか見られない局です（住所録に地域制限の印が付いています）。VPNや中継ですり抜ける形にはしていません。';
-  function staticReason(url, attrs, labels, title) {
-    const bs = bannedSrc(url, title);
+  function staticReason(url, attrs, labels, title, allowPluto) {
+    const bs = allowPluto ? '' : bannedSrc(url, title);
     if (bs) return `配信元が${bs}です。${BANNED_REASON}`;
     { const t0 = String(title || '').replace(/\s*\((\d{3,4}[pi])\)/, '').trim(); if (PAID_RE.test(t0) || PAID_PREFIX.test(t0)) return PAID_REASON; }
     { const sr = shadyReason(url); if (sr) return sr; }
@@ -1799,7 +1804,8 @@
     let added = false;
     noDirect = []; bannedFast = [];
     for (const e of list) {
-      if (bannedSrc('', e.n, e.svc)) { bannedFast.push(e); continue; }   // Pluto TV・Samsung TV Plus は最初から入れない
+      // Pluto TV・Samsung TV Plus は最初から入れない。ただし探した局・専門局で、Pluto TV の公式の直接URLがある物は一覧に出す
+      if (bannedSrc('', e.n, e.svc) && !(e.direct && /pluto/i.test(e.svc) && ((e.t && e.t.length) || e.kind === 'single'))) { bannedFast.push(e); continue; }
       if (!e.direct) { noDirect.push(e); continue; }
       const u = plutoUrl(e.id);
       let ch = d.byUrl.get(u);
