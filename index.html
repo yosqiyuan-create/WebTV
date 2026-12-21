@@ -47,7 +47,7 @@
     <button id="favNow" class="icon" type="button" aria-label="お気に入り">☆</button>
     <button id="subBtn" type="button" hidden>字幕：オフ</button>
     <button id="trBtn" type="button">日本語訳：オフ</button>
-    <button id="dropBtn" type="button" class="drop">見れないので外す</button>
+    <button id="dropBtn" type="button" class="drop">見れなかった印を付ける</button>
     <select id="trLang" class="trlang" aria-label="元の言語">
       <option value="auto">言語：自動</option>
       <option value="en">英語</option><option value="es">スペイン語</option><option value="fr">フランス語</option>
@@ -65,18 +65,12 @@
 </section>
 
 <main>
+  <div class="topsel"><label for="topCountry">国別</label><select id="topCountry"><option value="">国を選ぶ</option></select></div>
   <div id="status" class="status" hidden></div>
   <p id="dataInfo" class="datainfo"></p>
 
   <!-- メイン画面 -->
   <div id="home">
-    <section>
-      <h2>国別</h2>
-      <input id="search" type="search" placeholder="国名・番組名で探す（例：アメリカ、X-Files）" autocomplete="off">
-      <div id="showHit"></div>
-      <div id="countryList" class="clist"></div>
-    </section>
-
     <section>
       <h2>★ お気に入り <button id="favView" type="button" class="small">星の局だけを一覧で見る</button></h2>
       <div id="favList" class="chlist"></div>
@@ -100,6 +94,13 @@
 
 
 
+
+    <section>
+      <h2>国を選ぶ（アメリカが先頭）</h2>
+      <input id="search" type="search" placeholder="国名・番組名で探す（例：アメリカ、X-Files）" autocomplete="off">
+      <div id="showHit"></div>
+      <div id="countryList" class="clist"></div>
+    </section>
 
   </div>
 

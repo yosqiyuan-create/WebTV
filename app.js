@@ -473,7 +473,7 @@
   const inflight = new Map();
   function check(ch, force) {
     // 手で外した局は確かめない。自動で外した局（再生エラー・止まった）は6時間たったら確かめ直す
-    { const rm = removed[ch.url]; if (rm && (rm.manual || !force || Date.now() - remLast(ch) < FAIL_TTL)) return Promise.resolve({ ok: false, r: rm.r, t: rm.at }); }
+    { const rm = removed[ch.url]; if (rm && (!force || Date.now() - remLast(ch) < FAIL_TTL)) return Promise.resolve({ ok: false, r: rm.r, t: rm.at }); }
     const c = probeCache[ch.url];
     if (c && !force) return Promise.resolve(c);
     if (inflight.has(ch.url)) return inflight.get(ch.url);
@@ -482,7 +482,7 @@
       if (res.alt) rec.alt = res.alt;
       if (res.sub) rec.sub = 1;
       probeCache[ch.url] = rec; saveProbe(); inflight.delete(ch.url);
-      if (rec.ok) { delete runtimeFail[ch.url]; if (removed[ch.url] && !removed[ch.url].manual) { delete removed[ch.url]; save(REM_KEY, removed); renderRemoved(); scheduleReasons(); } }
+      if (rec.ok) { delete runtimeFail[ch.url]; if (removed[ch.url]) { delete removed[ch.url]; save(REM_KEY, removed); renderRemoved(); scheduleReasons(); } }
       if (!rec.ok) scheduleReasons();
       return rec;
     });
@@ -495,7 +495,8 @@
   const REM_KEY = 'webtv-removed-v1', REM_AUTO_TTL = 3 * 24 * 3600e3;
   let removed = load(REM_KEY, {});
   try { localStorage.removeItem('webtv-pluto-geo-v1'); localStorage.removeItem('webtv-pluto-seed-v1'); } catch {}
-  { const now = Date.now(); let ch = false; for (const u in removed) if (!removed[u].manual && now - removed[u].at > REM_AUTO_TTL) { delete removed[u]; ch = true; } if (ch) save(REM_KEY, removed); }
+  // 前の版で外した局（手で外した局を含む）は、記録（理由と日付）を残したまま普通の一覧に「見れなかった」の印で戻す
+  for (const u in removed) if (removed[u].manual) removed[u].manual = false;
   const remReason = ch => removed[ch.url] ? removed[ch.url].r : '';
   function removeCh(ch, r, manual) {
     if (!ch) return;
@@ -527,7 +528,7 @@
   const failReason = ch => remReason(ch) || runtimeFail[ch.url] || (probeCache[ch.url] && !probeCache[ch.url].ok && probeCache[ch.url].r) || (ch.geo && !isOk(ch) ? ch.geo : '') || '';
   // 局の印：見れた（ok）・まだ確かめてない（unk）・見れなかった（ng）。手で外した局（hide）だけは一覧に出さない
   const remLast = ch => Math.max(removed[ch.url] ? removed[ch.url].at : 0, (probeCache[ch.url] && probeCache[ch.url].t) || 0);
-  const isManual = ch => !!(removed[ch.url] && removed[ch.url].manual);
+  const isManual = ch => false;   // 外して隠す形はやめた（見れなかった局も一覧に出す）
   const chState = ch => isManual(ch) ? 'hide' : isOk(ch) ? 'ok' : failReason(ch) ? 'ng' : 'unk';
   const ST_JA = { ok: '見れた', unk: 'まだ確かめてない', ng: '見れなかった' };
   function stCount(list) { const n = { all: 0, ok: 0, unk: 0, ng: 0 }; for (const ch of list) { const s = chState(ch); if (s === 'hide') continue; n.all++; n[s]++; } return n; }
@@ -541,7 +542,14 @@
   }
 
   // ---------- 画面: 国一覧 ----------
+  function renderTopCountry() {
+    const sel = $('topCountry'); if (!sel) return;
+    const cur = openKey && openKey.startsWith('c:') ? openKey.slice(2) : '';
+    sel.innerHTML = '<option value="">国を選ぶ</option>' + countries.filter(c => c.cands.length).map(c => `<option value="${esc(c.key)}">${esc(c.flag)} ${esc(c.ja)}（${stCount(c.cands).all}局）</option>`).join('');
+    sel.value = cur;
+  }
   function renderCountries() {
+    renderTopCountry();
     const q = $('search').value.trim().toLowerCase();
     const html = countries.filter(c => c.cands.length).filter(c => !q || c.ja.toLowerCase().includes(q) || c.en.toLowerCase().includes(q) || c.code.toLowerCase() === q)
       .map(c => {
@@ -681,8 +689,13 @@
   function setQ(q) { cvQuery = q.trim().toLowerCase(); $('cvSearch').value = q; }
   function openLang(name) { cvGenre = ''; cvStatus = 'all'; setQ(''); openView('l:' + name); }
   function openGenre(id, q) { cvStatus = 'all'; if (id !== 'sports') cvFb = ''; setQ(q || ''); openView('g:' + id); }
+  const VIEW_KEY = 'webtv-view-v1';
+  let viewTimer = 0;
+  function saveView() { save(VIEW_KEY, openKey ? { k: openKey, g: cvGenre, fb: cvFb, q: $('cvSearch').value, y: window.scrollY } : { k: null, y: window.scrollY }); }
+  window.addEventListener('scroll', () => { if (!viewTimer) viewTimer = setTimeout(() => { viewTimer = 0; if ($('playerBox').hidden) saveView(); }, 500); }, { passive: true });
   function openView(key, keepScroll) {
     openKey = key; const gen = ++openGen;
+    { const sel = $('topCountry'); if (sel) sel.value = key.startsWith('c:') ? key.slice(2) : ''; }
     const t = key.slice(0, 1), k = key.slice(2);
     $('home').hidden = true; $('countryView').hidden = false;
     if (t === 'c') {
@@ -704,7 +717,7 @@
     }
     if (location.hash !== '#c') history.pushState({ c: key }, '', '#c');
     if (!keepScroll) window.scrollTo(0, 0);
-    renderChannels();
+    renderChannels(); saveView();
     // まだ確認していない局を先に、前回の結果が古い局はその後に（古い結果でも先に一覧に出しておく）
     const list = viewChannels();
     const queue = [...list.filter(ch => !knownCh(ch)), ...list.filter(needRecheck)];
@@ -716,6 +729,17 @@
       }
     };
     for (let i = 0; i < Math.min(WORKERS, queue.length); i++) worker();
+  }
+  // 開いた時は、前に見ていた国・分類・一覧の位置のまま出す（印の切り替えは最初は「全部」）
+  function restoreView() {
+    const v = load(VIEW_KEY, null); if (!v) return;
+    if (v.k) {
+      const t = v.k.slice(0, 1), k = v.k.slice(2);
+      if (t === 'c' && !countries.some(c => c.key === k)) return;
+      cvGenre = v.g || ''; cvFb = v.fb || ''; cvStatus = 'all'; setQ(v.q || '');
+      openView(v.k, true);
+    }
+    const y = v.y || 0; requestAnimationFrame(() => window.scrollTo(0, y)); setTimeout(() => window.scrollTo(0, y), 300);
   }
   let rcTimer = 0;
   const renderChannelsSoon = () => { if (!rcTimer) rcTimer = setTimeout(() => { rcTimer = 0; renderChannels(); }, 250); };
@@ -796,6 +820,7 @@
     openKey = null; openGen++;
     $('countryView').hidden = true; $('home').hidden = false;
     renderCountries(); renderGenres(); renderLangs(); renderFavs();
+    { const sel = $('topCountry'); if (sel) sel.value = ''; } saveView();
   }
 
   // ---------- 再生 ----------
@@ -891,7 +916,7 @@
     const old = probeCache[ch.url] || {};
     probeCache[ch.url] = { ok: true, r: '', t: Date.now(), ...(old.alt ? { alt: old.alt } : {}), ...(old.sub ? { sub: 1 } : {}) }; saveProbe();
     delete runtimeFail[ch.url];
-    if (removed[ch.url] && !removed[ch.url].manual) { delete removed[ch.url]; save(REM_KEY, removed); renderRemoved(); }
+    if (removed[ch.url]) { delete removed[ch.url]; save(REM_KEY, removed); renderRemoved(); }
     reasonsDirty = true; scheduleReasons(); refreshLists();
   }
   video.addEventListener('ended', () => { if (current) stopFail(current, '再生を始めて少しで配信が終わりました。生放送が続かず、地域制限の画面（「残念」「Så synd!」など）で止められたと判断しました。'); });
@@ -1991,7 +2016,7 @@
       case 'recBtn': return rec ? stopRec() : startRec();
       case 'subBtn': r = cycleSub(); if (trOn) { trReset(); trAttach(false); } return r;
       case 'trBtn': return toggleTr();
-      case 'dropBtn': if (current) { const ch = current; removeCh(ch, '「見れないので外す」ボタンで外しました（止められた画面などで見られなかったため）。', true); scheduleReasons(); closePlayer(); } return;
+      case 'dropBtn': if (current) { const ch = current; removeCh(ch, '「見れなかった印を付ける」ボタンで見れなかったにしました（止められた画面などで見られなかったため）。', false); scheduleReasons(); closePlayer(); } return;
       case 'trInfoCopy': return copyTrInfo();
       case 'pInfoCopy': return copyText($('pInfoText').textContent, $('pInfoCopy'));
       case 'fsExit': return setPseudoFs(false);
@@ -2000,6 +2025,7 @@
       case 'langMore': langAll = !langAll; return renderLangs();
     }
   });
+  $('topCountry').addEventListener('change', e => { const k = e.target.value; if (!k) return goHome(); if (openKey) history.replaceState({ c: 'c:' + k }, '', '#c'); openCountry(k); });
   $('search').addEventListener('input', () => { renderCountries(); renderShowHit(); });
   let cvsTimer = 0;
   $('cvSearch').addEventListener('input', e => {
@@ -2030,9 +2056,8 @@
       const { text, saved } = await readData();
       dataSaved = saved;
       applyData(text, saved, false);
+      restoreView();
       autoUpdate();
-      setInterval(autoUpdate, 15 * 60 * 1000);
-      document.addEventListener('visibilitychange', () => { if (!document.hidden) autoUpdate(); });
     } catch (e) {
       showStatus('局リストを読み込めませんでした。\n' + ((e && e.message) || e));
     }

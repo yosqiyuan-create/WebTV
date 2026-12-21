@@ -139,3 +139,6 @@ h2 .small{margin-left:8px;vertical-align:middle}
 .errpanel textarea{width:100%;box-sizing:border-box;margin-top:6px}
 .fbchips{display:flex;flex-wrap:wrap;gap:6px;width:100%;margin-top:6px}
 .fbchips button{font-size:13px}
+.topsel{display:flex;align-items:center;gap:8px;margin:4px 0 10px}
+.topsel label{font-weight:700;white-space:nowrap}
+.topsel select{flex:1;min-width:0;font-size:16px;padding:8px;border-radius:10px;background:#2a2238;color:inherit;border:1px solid var(--line)}
