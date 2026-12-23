@@ -142,3 +142,7 @@ h2 .small{margin-left:8px;vertical-align:middle}
 .topsel{display:flex;align-items:center;gap:8px;margin:4px 0 10px}
 .topsel label{font-weight:700;white-space:nowrap}
 .topsel select{flex:1;min-width:0;font-size:16px;padding:8px;border-radius:10px;background:#2a2238;color:inherit;border:1px solid var(--line)}
+.badge.sbu{background:#3a3546;color:#c9c2d8}
+.badge.sbn{background:#3a3a3a;color:#ddd}
+.badge.sbx{background:#5a2b2b;color:#ffc9c9}
+.psub{margin-left:6px}

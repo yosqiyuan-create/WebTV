@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.31
+/* Web TV by Urushihara v1.0.32
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.31';
+  const VERSION = '1.0.32';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -414,6 +414,16 @@
   const videoSlot = sem(4);
 
   const FAIL_CORS = '配信元がブラウザからの読み込みを許可していない（CORS制限）ため、この端末のブラウザでは再生できません。';
+  // 再生リストに書かれた字幕の言語（LANGUAGE="en" など。無ければ NAME）
+  function subLangsOf(txt) {
+    const out = [];
+    for (const l of txt.split(/\r?\n/)) {
+      if (!/^#EXT-X-MEDIA:/.test(l) || !/TYPE=(SUBTITLES|CLOSED-CAPTIONS)/.test(l)) continue;
+      const v = (l.match(/LANGUAGE="([^"]+)"/) || [])[1] || (l.match(/NAME="([^"]+)"/) || [])[1] || '';
+      const k = v.trim(); if (k && !out.includes(k)) out.push(k);
+    }
+    return out;
+  }
   async function probe(url) {
     try {
       const r = await tfetch(url, { cache: 'no-store' }, 5000);
@@ -422,6 +432,7 @@
       if (!txt.includes('#EXTM3U')) return { ok: false, r: '配信先が動画の再生リスト（HLS）ではない内容を返しました。配信が終了しているか、別のページに置き換わっています。' };
       if (!txt.includes('#EXT-X-STREAM-INF') && !txt.includes('#EXTINF')) return { ok: false, r: '再生リストの中に映像がありません（配信休止中）。' };
       const sub = /TYPE=SUBTITLES|TYPE=CLOSED-CAPTIONS|CLOSED-CAPTIONS="/.test(txt);
+      const sl = subLangsOf(txt);
       if (txt.includes('#EXT-X-STREAM-INF')) {
         // 中の映像リストまで確かめ、実際に映像の区切りがあるかを見る
         const m = txt.split(/\r?\n/).map(l => l.trim()).find((l, i, a) => l && !l.startsWith('#') && i > 0 && a[i - 1].startsWith('#EXT-X-STREAM-INF'));
@@ -435,7 +446,7 @@
           } catch (e) { if (e instanceof TimeoutErr) return { ok: false, r: '映像の再生リストが5秒以内に届きませんでした（停止中か非常に遅い）。' }; }
         }
       }
-      return sub ? { ok: true, sub: true } : { ok: true };
+      return sub ? { ok: true, sub: true, sl, sc: 1 } : { ok: true, sc: 1 };
     } catch (e) {
       if (e instanceof TimeoutErr) return { ok: false, r: '配信サーバーが5秒以内に応答しませんでした（停止中か非常に遅い）。' };
       let reachable = false;
@@ -458,8 +469,10 @@
         v.removeAttribute('src'); try { v.load(); } catch {} v.remove(); resolve(res);
       };
       const t = setTimeout(() => end({ ok: false, r: '10秒待っても映像が始まりませんでした（配信停止中か非常に遅い）。' }), 10000);
-      v.addEventListener('loadedmetadata', () => end({ ok: true }));
-      v.addEventListener('playing', () => end({ ok: true }));
+      // 配信元が中身の読み込みを許可していない局：再生できたかと、端末が見つけた字幕だけを覚える
+      const okRes = () => { const tr = [...(v.textTracks || [])].filter(x => x.kind === 'subtitles' || x.kind === 'captions'); const sl = [...new Set(tr.map(x => x.language || x.label).filter(Boolean))]; return tr.length ? { ok: true, sub: true, sl, sc: 1, cors: 1 } : { ok: true, sc: 1, cors: 1 }; };
+      v.addEventListener('loadedmetadata', () => setTimeout(() => end(okRes()), 1500));
+      v.addEventListener('playing', () => end(okRes()));
       v.addEventListener('error', () => end({ ok: false, r: '試しに再生したところ失敗しました：' + (MEDIA_ERR[v.error && v.error.code] || '原因不明のエラー') + '。' }));
       document.body.appendChild(v);
       v.src = url;
@@ -492,6 +505,10 @@
       const rec = { ok: !!res.ok, r: res.r || '', t: Date.now() };
       if (res.alt) rec.alt = res.alt;
       if (res.sub) rec.sub = 1;
+      if (res.sl && res.sl.length) rec.sl = res.sl;
+      if (res.sc) rec.sc = 1;
+      if (res.cors) rec.cors = 1;
+      { const o = probeCache[ch.url]; if (o && o.trx && rec.ok) rec.trx = o.trx; }
       probeCache[ch.url] = rec; saveProbe(); inflight.delete(ch.url);
       if (rec.ok) { delete runtimeFail[ch.url]; if (removed[ch.url]) { delete removed[ch.url]; save(REM_KEY, removed); renderRemoved(); scheduleReasons(); } }
       if (!rec.ok) scheduleReasons();
@@ -542,6 +559,27 @@
   const isManual = ch => false;   // 外して隠す形はやめた（見れなかった局も一覧に出す）
   const chState = ch => isManual(ch) ? 'hide' : isOk(ch) ? 'ok' : failReason(ch) ? 'ng' : 'unk';
   const ST_JA = { ok: '見れた', unk: 'まだ確かめてない', ng: '見れなかった' };
+  // ---------- 字幕の表記 ----------
+  // 字幕未確認 / 字幕無し / 〇〇語字幕（複数なら全部）/ 翻訳不可
+  function subLangJa(k, ch) {
+    const code = String(k || '').trim();
+    if (/^cc\d$/i.test(code) || !code) { const l = ch && ch.langs && ch.langs[0]; return l ? langJa(l) : ''; }
+    try { if (langJaNames && /^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(code)) { const j = langJaNames.of(code); if (j && j !== code) return j; } } catch {}
+    const j = langJa(code); return j || code;
+  }
+  function subLabels(ch) {
+    const pc = probeCache[ch.url];
+    if (!pc || !pc.ok || !pc.sc) return ['字幕未確認'];
+    const out = [];
+    if (pc.sub) {
+      const names = [...new Set((pc.sl && pc.sl.length ? pc.sl : ['']).map(k => subLangJa(k, ch)))];
+      for (const n of names) out.push(n ? `${n.replace(/語$/, '')}語字幕` : '字幕あり（言語不明）');
+    } else out.push('字幕無し');
+    if (pc.trx || (!pc.sub && pc.cors)) out.push('翻訳不可');
+    return out;
+  }
+  const subBadges = ch => subLabels(ch).map(t => `<span class="badge sb${t === '翻訳不可' ? ' sbx' : t === '字幕未確認' ? ' sbu' : t === '字幕無し' ? ' sbn' : ''}">${esc(t)}</span>`).join('');
+  function showSubState() { const el = $('psub'); if (!el) return; el.innerHTML = current ? subBadges(current) : ''; }
   // ---------- 同じ局をまとめる ----------
   // 同じ国の中で、局名が同じ物（画質表示・国名表示の違いだけの物も含む）は1つにまとめる。国が違えば別の局。
   // 残すのは、見れた局 → https の局 → 画質の高い局 の順（見れたかどうかは確かめるたびに変わるので、出す時に選ぶ）
@@ -624,7 +662,7 @@
     const playing = current && current.url === ch.url ? ' playing' : '';
     const st = chState(ch);
     const stb = st === 'hide' ? '' : `<span class="stb st-${st}">${st === 'unk' && inflight.has(ch.url) ? '確認中' : ST_JA[st]}</span>`;
-    return `<div class="ch${playing} is-${st}"><button type="button" class="play" data-play="${ch.i}">${logo}<span><span class="nm">${stb}${esc(ch.name)}${probeCache[ch.url] && probeCache[ch.url].sub ? '<span class="badge">字幕</span>' : ''}</span><span class="sub">${esc(chDesc(ch))}</span></span></button><button type="button" class="icon" data-fav="${ch.i}" aria-label="お気に入り">${fav ? '★' : '☆'}</button></div>`;
+    return `<div class="ch${playing} is-${st}"><button type="button" class="play" data-play="${ch.i}">${logo}<span><span class="nm">${stb}${esc(ch.name)}${subBadges(ch)}</span><span class="sub">${esc(chDesc(ch))}</span></span></button><button type="button" class="icon" data-fav="${ch.i}" aria-label="お気に入り">${fav ? '★' : '☆'}</button></div>`;
   }
   const subText = ch => [ch.show ? '専門局：' + (ch.full && ch.full.length > ch.show.length ? ch.full : ch.show) : (ch.origin ? '元の作品を放送する局' : ''), ch.via || '', [...ch.genres].filter(g => g !== 'single' || !ch.show).map(genreJa).join('・'), ch.quality, ch.part ? '放送時間限定あり' : ''].filter(Boolean).join(' · ') || 'ライブ';
   const countryJa = key => (countries.find(c => c.key === key) || { ja: key }).ja;
@@ -789,7 +827,7 @@
     const list = viewChannels();
     // まとめた同じ局の仲間も確かめる（見れた局を残すため）。確かめるのは選んでいる国・分類だけ
     const all = viewRaw();
-    const queue = [...list.filter(ch => !knownCh(ch)), ...all.filter(ch => !list.includes(ch) && !knownCh(ch)), ...all.filter(needRecheck)];
+    const queue = [...list.filter(ch => !knownCh(ch)), ...all.filter(ch => !list.includes(ch) && !knownCh(ch)), ...all.filter(needRecheck), ...list.filter(ch => probeCache[ch.url] && probeCache[ch.url].ok && !probeCache[ch.url].sc && !needRecheck(ch))];
     const worker = async () => {
       while (gen === openGen && queue.length) {
         const ch = queue.shift();
@@ -916,6 +954,7 @@
     if (wasHidden) window.scrollBy(0, $('playerBox').getBoundingClientRect().height);
     $('pname').textContent = ch.name;
     $('pcountry').textContent = ch.countries.map(countryJa).join('・') + (ch.quality ? ' · ' + ch.quality : '');
+    showSubState();
     updateFavNow();
     { const fr = failReason(ch), t = remLast(ch);
       vmsg(fr ? '読み込み中…（前に「見れなかった」局です。映像が出たら「見れた」に直します）' : '読み込み中…'); }
@@ -983,7 +1022,7 @@
     if (!ch || current !== ch) return;
     wdOk = true; vmsg('');
     const old = probeCache[ch.url] || {};
-    probeCache[ch.url] = { ok: true, r: '', t: Date.now(), ...(old.alt ? { alt: old.alt } : {}), ...(old.sub ? { sub: 1 } : {}) }; saveProbe();
+    probeCache[ch.url] = { ok: true, r: '', t: Date.now(), ...(old.alt ? { alt: old.alt } : {}), ...(old.sub ? { sub: 1 } : {}), ...(old.sl ? { sl: old.sl } : {}), ...(old.sc ? { sc: 1 } : {}), ...(old.cors ? { cors: 1 } : {}), ...(old.trx ? { trx: old.trx } : {}) }; saveProbe(); showSubState();
     delete runtimeFail[ch.url];
     if (removed[ch.url]) { delete removed[ch.url]; save(REM_KEY, removed); renderRemoved(); }
     reasonsDirty = true; scheduleReasons(); refreshLists();
@@ -1023,7 +1062,8 @@
     const opts = subOptions(), b = $('subBtn');
     b.hidden = !opts.length;
     if (!opts.length) return;
-    if (current && probeCache[current.url] && !probeCache[current.url].sub) { probeCache[current.url].sub = 1; saveProbe(); }
+    if (current && probeCache[current.url]) { const pc = probeCache[current.url]; const sl = [...new Set(opts.map(o => o.lang).filter(x => x && x !== 'on'))];
+      if (!pc.sub || (sl.length && !(pc.sl || []).length)) { pc.sub = 1; if (sl.length) pc.sl = sl; pc.sc = 1; saveProbe(); showSubState(); } }
     const o = opts[subSel];
     b.textContent = o ? '字幕：' + o.label : '字幕：オフ';
     b.classList.toggle('on', !!o);
@@ -1070,6 +1110,7 @@
   }
   function effLang(trackLang, text) { return trLang !== 'auto' ? trLang : (normLang(trackLang) || guessLang(text) || ''); }
   const trModelNoted = new Set();
+  function trClearX(ch) { const pc = ch && probeCache[ch.url]; if (pc && pc.trx) { delete pc.trx; saveProbe(); showSubState(); } }
   const trFail = {};   // 翻訳できない局 url -> 理由（全文をメイン画面に出す）
   let asrMod = null;
   // 映像の上に出すのは日本語字幕だけ。どんな時も8秒たったら必ず消す（出っ放しにしない）
@@ -1120,6 +1161,7 @@
   function trSetFail(ch, reason, soft) {
     if (!ch) return;
     trFail[ch.url] = reason; scheduleReasons();
+    if (probeCache[ch.url] && !probeCache[ch.url].trx) { probeCache[ch.url].trx = 1; saveProbe(); showSubState(); if (openKey) renderChannelsSoon(); }
     if (current === ch && trOn) {
       // soft：字幕の翻訳だけ失敗した時。理由は映像の下に全文で出す
       if (!soft) capReset();   // 理由は映像の上には出さず、下に全文で出す
@@ -1290,7 +1332,7 @@
         if (current !== ch || !trOn) return;
         let ja = text;
         try { ja = await translate(text, effLang('', text)); } catch {}
-        if (current === ch && trOn) { capPush(ja); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
+        if (current === ch && trOn) { capPush(ja); trClearX(ch); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
       },
       onFail: reason => { done(); if (current === ch) { trMode = ''; trSetFail(ch, reason); } }
     });
@@ -1321,7 +1363,7 @@
     }
   }
   function trOk(ch) {
-    trFullFails = 0; clearTimeout(trRetryTimer); trRetryTimer = 0;
+    trFullFails = 0; clearTimeout(trRetryTimer); trRetryTimer = 0; trClearX(ch);
     if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); $('trInfo').hidden = true; }
   }
   // 全部の翻訳先が失敗した時：少し待ってから、最新の字幕で自動でもう一度試す（5→10→20→40→60秒）。
