@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.34
+/* Web TV by Urushihara v1.0.37
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.34';
+  const VERSION = '1.0.37';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -90,15 +90,18 @@
     { id: 'sports', ja: 'スポーツ', cats: ['Sports'] },
     { id: 'music', ja: '音楽', cats: ['Music'] },
     { id: 'variety', ja: 'バラエティ', cats: ['Entertainment', 'Comedy'] },
-    { id: 'news', ja: 'ニュース', cats: ['News'] }
+    { id: 'news', ja: 'ニュース', cats: ['News'] },
+    { id: 'other', ja: 'その他', cats: [] }   // 上のどの分け方にも入らない局
   ];
-  // 大人向けの分類は入れない（XXX の局は読み込み時に外す）
+  // 大人向けの局（XXX など）は普段の一覧・数には出さず、一番下の「大人向け」ボタンを押した時だけ別の一覧で出す
   const ALL_GENRES = [...GENRES, { id: 'adult', ja: '大人向け', cats: ['XXX', 'Adult'] }];
   try { localStorage.removeItem('webtv-age18-v1'); } catch {}
   const CAT_TO_GENRE = {}; for (const g of ALL_GENRES) for (const c of g.cats) CAT_TO_GENRE[c] = g.id;
   const genreJa = id => (ALL_GENRES.find(g => g.id === id) || { ja: id }).ja;
   const ADULT_NAME = /\b(xxx|porn|adult|erotic|playboy|hustler|brazzers|private ?tv|18\+)/i;
-  const isAdult = ch => ch.genres.has('adult') || (!!ch.more && ADULT_NAME.test(ch.name));
+  const isAdult = ch => ch.genres.has('adult') || (!!ch.more && (ADULT_NAME.test(ch.name) || ADULT_NAME.test(ch.xcat || '')));
+  let adultChs = [];
+  const chAt = i => i < chs.length ? chs[i] : adultChs[i - chs.length];
   const CAT_KEY = './__webtv_category.m3u';
   const SUB_PREF_KEY = 'webtv-sub-v1';
   const SINGLE_KEY = './__webtv_fast_v2.json';
@@ -605,7 +608,7 @@
   const dupKey = (ch, c) => (c || '') + '|' + dupName(ch);
   function buildDupGroups() {
     setCountryWords(); dupGroups = new Map();
-    for (const ch of chs) { ch._dn = null; for (const c of (ch.countries.length ? ch.countries : [''])) { const k = dupKey(ch, c); if (!dupGroups.has(k)) dupGroups.set(k, []); dupGroups.get(k).push(ch); } }
+    for (const ch of [...chs, ...adultChs]) { ch._dn = null; for (const c of (ch.countries.length ? ch.countries : [''])) { const k = dupKey(ch, c); if (!dupGroups.has(k)) dupGroups.set(k, []); dupGroups.get(k).push(ch); } }
   }
   const qualNum = ch => { const q = String(ch.quality || '').match(/(\d{3,4})/); if (q) return +q[1]; const n = ch.name.toLowerCase(); return /\b(4k|uhd)\b/.test(n) ? 2160 : /\bfhd\b/.test(n) ? 1080 : /\bhd\b/.test(n) ? 720 : /\bsd\b/.test(n) ? 480 : 0; };
   function pickRep(members) {
@@ -788,6 +791,7 @@
     if (t === 'c') { const c = countries.find(x => x.key === k); return c ? c.cands.filter(ch => !cvGenre || ch.genres.has(cvGenre)) : []; }
     if (t === 'l') return chs.filter(ch => ch.langs && ch.langs.includes(k) && (!cvGenre || ch.genres.has(cvGenre)));
     if (k === 'fav') return favs.map(f => chByUrl.get(f.url)).filter(Boolean);
+    if (k === 'adult') return adultChs;
     if (k === 'sports' && cvFb) return chs.filter(ch => ch.genres.has(k) && fbMatch(ch, cvFb));
     return chs.filter(ch => ch.genres.has(k));
   }
@@ -817,6 +821,7 @@
     } else {
       $('cvTitle').textContent = genreJa(k) + '（全部の国）';
       if (k === 'fav') { $('cvTitle').textContent = '★ お気に入り'; $('cvChips').innerHTML = ''; }
+      else if (k === 'adult') { $('cvTitle').textContent = `AV（${dedupe(adultChs, dispCountry).length}局）`; $('cvChips').innerHTML = ''; }
       else $('cvChips').innerHTML = GENRES.map(g => `<button type="button" data-g="${g.id}" class="${k === g.id ? 'on' : ''}">${esc(g.ja)}</button>`).join('') +
         (k === 'sports' ? `<div class="fbchips">${[['', 'スポーツ全部'], ['fb', 'アメフト'], ['pro', 'アメフト（プロ）'], ['college', 'アメフト（大学）']].map(([v, t]) => `<button type="button" data-fb="${v}" class="${cvFb === v ? 'on' : ''}">${t}</button>`).join('')}</div>` : '');
       if (k === 'sports' && cvFb) $('cvTitle').textContent = { fb: 'アメフト', pro: 'アメフト（プロ）', college: 'アメフト（大学）' }[cvFb] + '（全部の国）';
@@ -2102,7 +2107,7 @@
         if (!text.includes('#EXTINF')) continue;
         const st = inspectM3U(text);
         if (st.n < 5) continue;
-        if (st.bad / st.n > 0.1 || st.adult / st.n > 0.1) { addErr(`一覧「${id}」は候補に出しませんでした。理由：有料局の無断の再配信らしい局や大人向けの局が多く（${st.n}局中 ${st.bad + st.adult}局）、怪しい一覧と判断したため。`); seen.add(id); lists.declined.push(id); continue; }
+        if (st.bad / st.n > 0.1) { addErr(`一覧「${id}」は候補に出しませんでした。理由：有料局の無断の再配信らしい局や大人向けの局が多く（${st.n}局中 ${st.bad + st.adult}局）、怪しい一覧と判断したため。`); seen.add(id); lists.declined.push(id); continue; }
         lists.cands.push({ id, name: `${r.full_name} / ${f.path.split('/').pop()}`, url, n: st.n, at: r.pushed_at, groups: st.groups });
         seen.add(id); saveLists(); renderLists();
       } catch (e) { addErr(`一覧の候補「${r.full_name}」を調べられませんでした。今の一覧はそのまま使えます。\n理由：${(e && e.message) || e}`); }
@@ -2177,6 +2182,11 @@
     saveLists(); renderLists(); reapplyMore();
   }
   const fmtDay = t => { const d = new Date(t); return isNaN(d) ? '' : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`; };
+  function renderAdultBtn() {
+    const w = $('adultWrap'); if (!w) return;
+    const n = adultChs.length ? dedupe(adultChs, dispCountry).length : 0;
+    w.hidden = !n; if (n) $('adultBtn').textContent = `AV（${n}局）`;
+  }
   function renderLists() {
     const sec = $('listSection'); if (!sec) return;
     const row = (x, btns) => `<div class="lrow"><div><b>${esc(x.name)}</b><br><span class="sub">${x.n}局・最終更新 ${esc(fmtDay(x.at))}${x.groups && x.groups.length ? '・' + esc(x.groups.join('、')) : ''}</span></div><div class="lbtns">${btns}</div></div>`;
@@ -2213,10 +2223,15 @@
     { const top = new Map();
       for (const c of d.countries) { const cnt = {}; for (const ch of c.cands) for (const l of ch.langs || []) cnt[l] = (cnt[l] || 0) + 1; const best = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0]; if (best) top.set(c.key, best[0]); }
       for (const ch of d.chs) { if (!ch.langs) ch.langs = []; if (!ch.langs.length) { const l = top.get(ch.countries[0]); if (l) { ch.langs = [l]; ch.langGuess = true; } } } }
-    // 大人向けの局は入れない
+    // どの分け方にも入らない局は「その他」にする
+    { const main = GENRES.filter(g => g.id !== 'other').map(g => g.id);
+      for (const ch of d.chs) { ch.genres.delete('other'); if (!main.some(g => ch.genres.has(g))) ch.genres.add('other'); } }
+    // 大人向けの局は普段の一覧から分けて、別の一覧（一番下のボタン）にだけ出す
     for (const c of d.countries) c.cands = c.cands.filter(ch => !isAdult(ch));
+    const adults = d.chs.filter(isAdult);
     d.chs = d.chs.filter(ch => !isAdult(ch)); d.chs.forEach((ch, i) => { ch.i = i; });
-    for (const u of [...d.byUrl.keys()]) if (isAdult(d.byUrl.get(u))) d.byUrl.delete(u);
+    adults.forEach((ch, i) => { ch.i = d.chs.length + i; ch.adult = true; });
+    d.adults = adults;
     const info = load(DATAINFO_KEY, {});
     if (fresh && chByUrl.size) {
       let added = 0, removed = 0;
@@ -2226,7 +2241,8 @@
       save(DATAINFO_KEY, info);
     }
     dataTimes = { saved, info, n: d.chs.length };
-    countries = d.countries; chs = d.chs; chByUrl = d.byUrl;
+    countries = d.countries; chs = d.chs; chByUrl = d.byUrl; adultChs = d.adults || [];
+    renderAdultBtn();
     buildDupGroups();
     renderDataInfo();
     renderCountries(); renderGenres(); renderLangs(); renderFavs(); renderReasons();
@@ -2286,8 +2302,9 @@
     if (t.dataset.fb !== undefined) { cvFb = t.dataset.fb; history.replaceState({ c: 'g:sports' }, '', '#c'); return openView('g:sports'); }
     if (t.dataset.g) return openKey && openKey.startsWith('g:') ? (history.replaceState({ c: 'g:' + t.dataset.g }, '', '#c'), openView('g:' + t.dataset.g)) : openGenre(t.dataset.g);
     if (t.dataset.cg !== undefined) { cvGenre = t.dataset.cg; history.replaceState({ c: openKey }, '', '#c'); return openView(openKey); }
-    if (t.dataset.play) { const ch = chs[+t.dataset.play]; if (ch) { rememberPos(t); play(ch); } return; }
-    if (t.dataset.fav) { const ch = chs[+t.dataset.fav]; if (ch) toggleFav(ch); return; }
+    if (t.dataset.play) { const ch = chAt(+t.dataset.play); if (ch) { rememberPos(t); play(ch); } return; }
+    if (t.dataset.fav) { const ch = chAt(+t.dataset.fav); if (ch) toggleFav(ch); return; }
+    if (t.id === 'adultBtn') { cvStatus = 'all'; cvFb = ''; setQ(''); return openView('g:adult'); }
     if (t.id === 'm3uAddBtn') { $('m3uForm').hidden = !$('m3uForm').hidden; if (!$('m3uForm').hidden) $('m3uUrl').focus(); return; }
     if (t.id === 'm3uGo') return addOwnList();
     if (t.dataset.ladd) return addList(t.dataset.ladd);

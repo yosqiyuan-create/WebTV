@@ -152,3 +152,5 @@ h2 .small{margin-left:8px;vertical-align:middle}
 .m3uform{display:flex;gap:6px;margin:6px 0}
 .m3uform input{flex:1;min-width:0;font-size:16px;padding:8px;border-radius:10px;background:#2a2238;color:inherit;border:1px solid var(--line)}
 .m3umsg{margin:4px 0;font-size:13px;color:#ffd9a8;word-break:break-all}
+.adultwrap{margin:18px 0 8px;text-align:center}
+.adultwrap button{padding:8px 16px;border-radius:10px}
