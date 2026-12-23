@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.30
+/* Web TV by Urushihara v1.0.31
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.30';
+  const VERSION = '1.0.31';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -542,6 +542,52 @@
   const isManual = ch => false;   // 外して隠す形はやめた（見れなかった局も一覧に出す）
   const chState = ch => isManual(ch) ? 'hide' : isOk(ch) ? 'ok' : failReason(ch) ? 'ng' : 'unk';
   const ST_JA = { ok: '見れた', unk: 'まだ確かめてない', ng: '見れなかった' };
+  // ---------- 同じ局をまとめる ----------
+  // 同じ国の中で、局名が同じ物（画質表示・国名表示の違いだけの物も含む）は1つにまとめる。国が違えば別の局。
+  // 残すのは、見れた局 → https の局 → 画質の高い局 の順（見れたかどうかは確かめるたびに変わるので、出す時に選ぶ）
+  const QUAL_WORD = /^(hd|sd|fhd|uhd|4k|8k|\d{3,4}[pi]|hq|lq)$/i;
+  let dupGroups = new Map(), countryWords = new Set();
+  function setCountryWords() {
+    countryWords = new Set(['us', 'usa', 'uk', 'u.s.', 'u.s.a.', 'international', 'intl', 'global', 'world', 'worldwide']);
+    for (const k in countryByName) { const c = countryByName[k]; countryWords.add(k.toLowerCase()); if (c[0]) countryWords.add(String(c[0]).toLowerCase()); }
+    for (const c of countries) { countryWords.add(String(c.key).toLowerCase()); if (c.en) countryWords.add(String(c.en).toLowerCase()); if (c.code) countryWords.add(String(c.code).toLowerCase()); }
+  }
+  function dupName(ch) {
+    if (ch._dn != null) return ch._dn;
+    let n = String(ch.name || '').toLowerCase().replace(/\s*\[[^\]]*\]/g, ' ').trim();
+    for (let i = 0; i < 6; i++) {
+      const before = n;
+      n = n.replace(/\s*[\(（]([^()（）]*)[\)）]\s*$/, (m, x) => { const w = x.trim().toLowerCase(); return QUAL_WORD.test(w) || countryWords.has(w) ? '' : m; });
+      n = n.replace(/[\s\-–|:]+([\w.]+)\s*$/, (m, x) => (QUAL_WORD.test(x) || countryWords.has(x.toLowerCase())) && n.trim() !== x ? '' : m);
+      n = n.trim(); if (n === before) break;
+    }
+    return (ch._dn = n.replace(/[^\p{L}\p{N}]+/gu, '') || String(ch.name || '').toLowerCase());
+  }
+  const dupKey = (ch, c) => (c || '') + '|' + dupName(ch);
+  function buildDupGroups() {
+    setCountryWords(); dupGroups = new Map();
+    for (const ch of chs) { ch._dn = null; for (const c of (ch.countries.length ? ch.countries : [''])) { const k = dupKey(ch, c); if (!dupGroups.has(k)) dupGroups.set(k, []); dupGroups.get(k).push(ch); } }
+  }
+  const qualNum = ch => { const q = String(ch.quality || '').match(/(\d{3,4})/); if (q) return +q[1]; const n = ch.name.toLowerCase(); return /\b(4k|uhd)\b/.test(n) ? 2160 : /\bfhd\b/.test(n) ? 1080 : /\bhd\b/.test(n) ? 720 : /\bsd\b/.test(n) ? 480 : 0; };
+  function pickRep(members) {
+    if (members.length === 1) return members[0];
+    return members.slice().sort((a, b) => ((chState(a) === 'ok' ? 0 : 1) - (chState(b) === 'ok' ? 0 : 1)) || ((/^https:/i.test(a.url) ? 0 : 1) - (/^https:/i.test(b.url) ? 0 : 1)) || (qualNum(b) - qualNum(a)) || (ST_RANK[chState(a)] - ST_RANK[chState(b)]) || (a.i - b.i))[0];
+  }
+  // 一覧を同じ局ごとに1つにする（cOf：その局をどの国として数えるか）
+  function dedupe(list, cOf) {
+    const inList = new Set(list), seen = new Set(), out = [];
+    for (const ch of list) {
+      const c = cOf(ch), k = dupKey(ch, c);
+      if (seen.has(k)) continue; seen.add(k);
+      const g = (dupGroups.get(k) || [ch]).filter(x => inList.has(x));
+      out.push(pickRep(g.length ? g : [ch]));
+    }
+    return out;
+  }
+  const dispCountry = ch => ch.countries.includes('United States') ? 'United States' : (ch.countries[0] || '');
+  // 同じ局としてまとめた仲間（どの国でも）
+  function dupMembers(ch) { const set = new Set([ch]); for (const c of (ch.countries.length ? ch.countries : [''])) for (const x of dupGroups.get(dupKey(ch, c)) || []) if (x.countries.includes(c) || !c) set.add(x); return [...set]; }
+  const isFavCh = ch => dupMembers(ch).some(x => favs.some(f => f.url === x.url));
   function stCount(list) { const n = { all: 0, ok: 0, unk: 0, ng: 0 }; for (const ch of list) { const s = chState(ch); if (s === 'hide') continue; n.all++; n[s]++; } return n; }
   const stLine = n => `候補${n.all}局・見れた${n.ok}・まだ${n.unk}・見れなかった${n.ng}`;
   // 確かめ直す時期が来たか（見れた局は12時間、見れなかった局は6時間）
@@ -556,7 +602,7 @@
   function renderTopCountry() {
     const sel = $('topCountry'); if (!sel) return;
     const cur = openKey && openKey.startsWith('c:') ? openKey.slice(2) : '';
-    sel.innerHTML = '<option value="">国を選ぶ</option>' + countries.filter(c => c.cands.length).map(c => `<option value="${esc(c.key)}">${esc(c.flag)} ${esc(c.ja)}（${stCount(c.cands).all}局）</option>`).join('');
+    sel.innerHTML = '<option value="">国を選ぶ</option>' + countries.filter(c => c.cands.length).map(c => `<option value="${esc(c.key)}">${esc(c.flag)} ${esc(c.ja)}（${stCount(dedupe(c.cands, () => c.key)).all}局）</option>`).join('');
     sel.value = cur;
   }
   function renderCountries() {
@@ -564,7 +610,7 @@
     const q = $('search').value.trim().toLowerCase();
     const html = countries.filter(c => c.cands.length).filter(c => !q || c.ja.toLowerCase().includes(q) || c.en.toLowerCase().includes(q) || c.code.toLowerCase() === q)
       .map(c => {
-        const n = stCount(c.cands);
+        const n = stCount(dedupe(c.cands, () => c.key));
         const cnt = `<span class="cnt">候補${n.all}局</span><span class="cnt st3"><b class="ok">見れた${n.ok}</b>・<b class="unk">まだ${n.unk}</b>・<b class="ng">見れなかった${n.ng}</b></span>`;
         return `<button type="button" data-c="${esc(c.key)}"><span class="flag">${esc(c.flag)}</span><span class="cn">${esc(c.ja)}${cnt}</span></button>`;
       }).join('');
@@ -573,7 +619,7 @@
   }
 
   function chItem(ch, sub) {
-    const fav = favs.some(f => f.url === ch.url);
+    const fav = isFavCh(ch);
     const logo = ch.logo ? `<img class="logo" src="${esc(ch.logo)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.visibility='hidden'">` : '<span class="logo"></span>';
     const playing = current && current.url === ch.url ? ' playing' : '';
     const st = chState(ch);
@@ -648,7 +694,8 @@
 
   // ---------- お気に入り ----------
   function renderFavs() {
-    const items = favs.map(f => chByUrl.get(f.url)).filter(Boolean).filter(ch => !isManual(ch));
+    // 星の局も、同じ局は1つにまとめて出す（星は残す）
+    const items = dedupe(favs.map(f => chByUrl.get(f.url)).filter(Boolean).filter(ch => !isManual(ch)), dispCountry);
     $('favList').innerHTML = items.map(ch => chItem(ch, countryJa(ch.countries[0]) + (ch.quality ? ' · ' + ch.quality : ''))).join('');
     $('favEmpty').hidden = true;
     for (const ch of items) if ((needRecheck(ch) || !knownCh(ch)) && !inflight.has(ch.url)) check(ch, true).then(() => renderFavs());
@@ -669,8 +716,9 @@
     if (moved.length) { favs = keep; save(FAV_KEY, favs); favMoved = favMoved.concat(moved); renderFavs(); scheduleReasons(); }
   }
   function toggleFav(ch) {
-    const i = favs.findIndex(f => f.url === ch.url);
-    if (i >= 0) favs.splice(i, 1); else favs.push({ url: ch.url, name: ch.name, country: ch.countries[0] });
+    // まとめた同じ局のどれかに星があれば星付き。外す時は仲間の星を全部外す
+    const urls = new Set(dupMembers(ch).map(x => x.url));
+    if (favs.some(f => urls.has(f.url))) favs = favs.filter(f => !urls.has(f.url)); else favs.push({ url: ch.url, name: ch.name, country: ch.countries[0] });
     save(FAV_KEY, favs);
     renderFavs(); if (openKey) renderChannels(); updateFavNow();
   }
@@ -686,7 +734,15 @@
   const fbMatch = (ch, f) => !f || (f === 'fb' ? !!fbOf(ch) : (fbOf(ch) === f || fbOf(ch) === 'both'));   // 一覧の切り替え：全部・見れた局だけ・まだ確かめてない局・見れなかった局（最初は「全部」）
   function viewChannels() {
     if (!openKey) return [];
+    return dedupe(viewRaw(), viewCountryOf());
+  }
+  function viewRaw() {
+    if (!openKey) return [];
     return viewAll().filter(ch => matchQ(ch, cvQuery) && chState(ch) !== 'hide');
+  }
+  function viewCountryOf() {
+    if (openKey && openKey.startsWith('c:')) { const k = openKey.slice(2); return () => k; }
+    return dispCountry;
   }
   function viewAll() {
     const [t, k] = [openKey.slice(0, 1), openKey.slice(2)];
@@ -731,7 +787,9 @@
     renderChannels(); saveView();
     // まだ確認していない局を先に、前回の結果が古い局はその後に（古い結果でも先に一覧に出しておく）
     const list = viewChannels();
-    const queue = [...list.filter(ch => !knownCh(ch)), ...list.filter(needRecheck)];
+    // まとめた同じ局の仲間も確かめる（見れた局を残すため）。確かめるのは選んでいる国・分類だけ
+    const all = viewRaw();
+    const queue = [...list.filter(ch => !knownCh(ch)), ...all.filter(ch => !list.includes(ch) && !knownCh(ch)), ...all.filter(needRecheck)];
     const worker = async () => {
       while (gen === openGen && queue.length) {
         const ch = queue.shift();
@@ -1398,7 +1456,7 @@
       } else window.scrollTo(0, p.y);
     });
   }
-  function updateFavNow() { $('favNow').textContent = current && favs.some(f => f.url === current.url) ? '★' : '☆'; }
+  function updateFavNow() { $('favNow').textContent = current && isFavCh(current) ? '★' : '☆'; }
   function setPseudoFs(on) {
     document.body.classList.toggle('pseudofs', on);
     $('fsExit').hidden = !on;
@@ -1988,6 +2046,7 @@
     }
     dataTimes = { saved, info, n: d.chs.length };
     countries = d.countries; chs = d.chs; chByUrl = d.byUrl;
+    buildDupGroups();
     renderDataInfo();
     renderCountries(); renderGenres(); renderLangs(); renderFavs(); renderReasons();
     if (openKey) renderChannels();
