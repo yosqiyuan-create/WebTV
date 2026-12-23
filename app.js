@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.29
+/* Web TV by Urushihara v1.0.30
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.29';
+  const VERSION = '1.0.30';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -35,6 +35,13 @@
     ['https://iptv-org.github.io/iptv/languages/eng.m3u', 'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/languages/eng.m3u']
   ];
   const EXTRA_KEY = './__webtv_extra.m3u';
+  // 追加の公開一覧（今の一覧を先に出してから、後で足す。読めない時は端末に覚えた分か同梱の分を使う）
+  const MORE_SOURCES = [
+    { id: 'nexonic', name: 'Nexonic IPTV', urls: ['https://nexonic-technologies.github.io/nexonic-iptv/playlists/all.m3u', 'https://raw.githubusercontent.com/nexonic-technologies/nexonic-iptv/main/playlists/all.m3u'] },
+    { id: 'freecast', name: 'FreeCastHub Public IPTV', urls: ['https://raw.githubusercontent.com/freecasthub/public-iptv/main/playlist.m3u'] }
+  ];
+  const moreKey = id => `./__webtv_more_${id}.m3u`;
+  const moreTexts = {};   // id → 一覧の文字
   // 国別の一覧に無い局だけを残す（アメリカの一覧から来た局には印 x-us を付ける）
   function filterExtra(texts, countryText) {
     const have = new Set(); for (const l of countryText.split(/\r?\n/)) { const t = l.trim(); if (t && !t.startsWith('#')) have.add(t); }
@@ -64,7 +71,9 @@
       const m = head.match(/^#EXTINF:-?\d+((?:\s+[\w-]+="[^"]*")*)\s*,(.*)$/); if (!m) { head = null; continue; }
       const a = {}; for (const x of m[1].matchAll(/([\w-]+)="([^"]*)"/g)) a[x[1]] = x[2];
       const cc = (String(a['tvg-id'] || '').match(/\.([a-z]{2})(@|$)/i) || [])[1];
-      const country = a['x-us'] ? 'United States' : (cc && byCode[cc.toLowerCase() === 'gb' ? 'uk' : cc.toLowerCase()]) || 'International';
+      const tc = String(a['tvg-country'] || '').split(/[;,]/)[0].trim().toLowerCase();
+      const code = (cc || tc || '').toLowerCase();
+      const country = a['x-us'] ? 'United States' : (code && byCode[code === 'gb' ? 'uk' : code]) || 'International';
       const keep = m[1].replace(/\s+group-title="[^"]*"/, '').replace(/\s+x-us="1"/, '');
       out.push(`#EXTINF:-1${keep} group-title="${country}" x-extra="1" x-cat="${(a['group-title'] || '').replace(/"/g, '')}",${m[2]}`, ...opts, l);
       head = null;
@@ -87,7 +96,8 @@
   try { localStorage.removeItem('webtv-age18-v1'); } catch {}
   const CAT_TO_GENRE = {}; for (const g of ALL_GENRES) for (const c of g.cats) CAT_TO_GENRE[c] = g.id;
   const genreJa = id => (ALL_GENRES.find(g => g.id === id) || { ja: id }).ja;
-  const isAdult = ch => ch.genres.has('adult');
+  const ADULT_NAME = /\b(xxx|porn|adult|erotic|playboy|hustler|brazzers|private ?tv|18\+)/i;
+  const isAdult = ch => ch.genres.has('adult') || (!!ch.more && ADULT_NAME.test(ch.name));
   const CAT_KEY = './__webtv_category.m3u';
   const SUB_PREF_KEY = 'webtv-sub-v1';
   const SINGLE_KEY = './__webtv_fast_v2.json';
@@ -192,6 +202,7 @@
         if (!ch) {
           ch = { i: list.length, url, name: title, logo: info.attrs['tvg-logo'] || '', quality, part: labels.includes('Not 24/7'), countries: [], genres: new Set(), tid, langs: langMap.get(fnv(line)) || [] };
           if (geo) ch.geo = geo;
+          if (info.attrs['x-more']) ch.more = 1;
           if (plutoOk) ch.via = 'Pluto TV';
           if (info.attrs['x-cat']) ch.xcat = info.attrs['x-cat'];
           if (ft) { ch.via = 'Free-TV'; ch.ft = true; if (info.attrs['x-genre']) ch.ftg = info.attrs['x-genre']; }
@@ -351,7 +362,7 @@
   const PAID_PREFIX = /^(espn(?!8)|fox sports(?! news)|fs[12]\b|sky sports|bein|dazn|tnt sports|big ten network|btn( hd)?$|sec network|acc network|nfl network|nfl redzone|cbs sports network|nba tv|mlb network|nhl network)/i;
   const PAID_REASON = '有料の局（ケーブルテレビ・衛星放送・有料配信の契約が必要な局）です。無料の一覧に載っていても、契約者向けの映像を無断で流している配信のため入れていません。';
   // 怪しい配信元（無断の再配信の集まりとして知られる所、IPアドレスだけの配信）
-  const SHADY_HOST = /(^|\.)(stmify\.com|aynascope\.net|streamtp\d*\.|daddylive|thetvapp|tvpass\.org|moveonjoy\.com|fl\d*\.moveonjoy|cdn\d*\.iptvx|ustvgo|tvguide\.to)/i;
+  const SHADY_HOST = /(^|\.)(omxx\.net|thestream\.cyou|vietanhtv\.top|stmify\.com|aynascope\.net|streamtp\d*\.|daddylive|thetvapp|tvpass\.org|moveonjoy\.com|fl\d*\.moveonjoy|cdn\d*\.iptvx|ustvgo|tvguide\.to)/i;
   function shadyReason(url) {
     let h = ''; try { h = new URL(url).hostname; } catch { return ''; }
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(h) || h.includes(':') || /^\[/.test(h)) return '配信アドレスが放送局の名前ではなくIPアドレス（' + h + '）だけで、正規の放送局の配信か確かめられません。無断の再配信の可能性があるため入れていません。';
@@ -1900,11 +1911,46 @@
     const list = WebTVSingle.classify(src, r => byCode[r === 'gb' ? 'uk' : r] || null);
     return list.length ? { saved: Date.now(), list } : null;
   }
+  // ---------- 追加の公開一覧（Nexonic IPTV・FreeCastHub） ----------
+  let lastApplied = null;
+  function moreM3U() {
+    // 同じ局（同じ配信アドレス）は、今の一覧の方を残して1つにまとめる（parseM3U で配信アドレスが同じ物は飛ばす）
+    return MORE_SOURCES.map(src => moreTexts[src.id] || '').filter(Boolean).join('\n').replace(/^#EXTM3U.*$/gm, '').replace(/^#EXTINF:(-?\d+)/gm, '#EXTINF:$1 x-more="1"');
+  }
+  function reapplyMore() {
+    if (!lastApplied) return;
+    const y = window.scrollY;
+    applyData(lastApplied.data, lastApplied.saved, false);
+    if (!$('countryView').hidden || y) requestAnimationFrame(() => window.scrollTo(0, y));
+  }
+  async function loadMore() {
+    // 1) 端末に覚えた一覧（無ければ同梱の一覧）をすぐ足す
+    const stale = [];
+    for (const src of MORE_SOURCES) {
+      let t = '', at = 0;
+      try { const c = await caches.open(DATA_CACHE); const r = await c.match(moreKey(src.id)); if (r) { t = await r.text(); at = +r.headers.get('x-saved') || 0; } } catch {}
+      if (!t) { try { t = await bundledParts('more' + src.id); } catch {} }
+      if (t) moreTexts[src.id] = t;
+      if (!at || Date.now() - at > DATA_MAX_AGE) stale.push(src);
+    }
+    if (MORE_SOURCES.some(src => moreTexts[src.id])) reapplyMore();
+    // 2) 古くなった一覧は裏で新しくする（1つ読めなくても、ほかの一覧はそのまま使う）
+    let changed = false;
+    for (const src of stale) {
+      try {
+        const t = await fetchList(src.urls, 1000);
+        if (t !== moreTexts[src.id]) { moreTexts[src.id] = t; changed = true; }
+        try { const c = await caches.open(DATA_CACHE); await c.put(moreKey(src.id), new Response(t, { headers: { 'content-type': 'text/plain', 'x-saved': String(Date.now()) } })); } catch {}
+      } catch (e) { addErr(`追加の一覧「${src.name}」を新しくできませんでした。前に覚えた一覧（無ければアプリに入っている一覧）で表示しています。\n理由：${(e && e.message) || e}`); }
+    }
+    if (changed) reapplyMore();
+  }
   function applyData(data, saved, fresh) {
     if (data.l && data.l.h) { setLangData(data.l); langSaved = data.l.bundled ? 0 : (data.l.saved || 0); }
     if (data.f) { freetvText = data.f; freetvSaved = data.fSaved != null ? data.fSaved : saved; }
     if (data.x != null) extraText = data.x;
-    const d = parseM3U(data.c + '\n' + extraToM3U(extraText) + '\n' + freetvToM3U(freetvText));
+    lastApplied = { data, saved };
+    const d = parseM3U(data.c + '\n' + extraToM3U(extraText + '\n' + moreM3U()) + '\n' + freetvToM3U(freetvText));
     if (data.g) genreText = data.g;
     if (genreText) { const gm = parseGenres(genreText); for (const ch of d.chs) { const s2 = gm.get(ch.url); if (s2) ch.genres = s2; } }
     // Free-TV の局の分類：同じ局名札の iptv-org の分類 → Free-TV の分類名 → 局名の言葉、の順で決める（映画・ドラマ・ニュース・スポーツ・バラエティ・音楽で探せるように）
@@ -2058,6 +2104,7 @@
       applyData(text, saved, false);
       restoreView();
       autoUpdate();
+      setTimeout(() => { loadMore(); }, 0);
     } catch (e) {
       showStatus('局リストを読み込めませんでした。\n' + ((e && e.message) || e));
     }

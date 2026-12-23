@@ -1,6 +1,6 @@
-/* Web TV v1.0.29 — 画面の部品だけを保存。テレビの映像は保存しない */
-const CACHE = 'webtv-v1.0.29';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'vendor/hls.js', 'vendor/mux.js', 'single.js', 'data/single.json', 'data/countries.json', 'data/parts.json', 'data/country1.m3u', 'data/country2.m3u', 'data/country3.m3u', 'data/country4.m3u', 'data/category1.m3u', 'data/category2.m3u', 'data/category3.m3u', 'data/category4.m3u', 'data/freetv1.m3u', 'data/langs.json', 'data/extra1.m3u',
+/* Web TV v1.0.30 — 画面の部品だけを保存。テレビの映像は保存しない */
+const CACHE = 'webtv-v1.0.30';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'vendor/hls.js', 'vendor/mux.js', 'single.js', 'data/single.json', 'data/countries.json', 'data/parts.json', 'data/country1.m3u', 'data/country2.m3u', 'data/country3.m3u', 'data/country4.m3u', 'data/category1.m3u', 'data/category2.m3u', 'data/category3.m3u', 'data/category4.m3u', 'data/freetv1.m3u', 'data/langs.json', 'data/extra1.m3u', 'data/morenexonic1.m3u', 'data/morenexonic2.m3u', 'data/morefreecast1.m3u',
   'manifest.webmanifest', 'icons/icon192.png', 'icons/icon512.png', 'icons/appleicon.png'];
 
 self.addEventListener('install', e => {
