@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.37
+/* Web TV by Urushihara v1.0.38
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.37';
+  const VERSION = '1.0.38';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -2053,14 +2053,16 @@
   }
   // ---------- M3U一覧を自動で探す（週に1回、GitHub の公開一覧から候補を探す。入れるのは本人が「入れる」を押した物だけ） ----------
   const LISTS_KEY = 'webtv-lists-v1', SCAN_EVERY = 7 * 24 * 3600e3;
-  const lists = Object.assign({ scanAt: 0, cands: [], declined: [], added: [] }, load(LISTS_KEY, {}));
+  const lists = Object.assign({ scanAt: 0, cands: [], declined: [], added: [], looked: {} }, load(LISTS_KEY, {}));
+  if (!lists.looked) lists.looked = {};
+  let scanBusy = false;
   const userTexts = {};   // 入れた一覧の id → 一覧の文字
   const saveLists = () => save(LISTS_KEY, lists);
   const userKey = id => `./__webtv_user_${fnv(id)}.m3u`;
   const KNOWN_REPOS = /^(iptv-org\/|free-tv\/iptv$|nexonic-technologies\/|freecasthub\/)/i;
   async function ghJson(url) {
     const r = await tfetch(url, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } }, 20000);
-    if (!r.ok) throw new Error(`${url} → HTTP ${r.status}`);
+    if (!r.ok) throw new Error(r.status === 403 || r.status === 429 ? `GitHub の回数制限に当たりました（HTTP ${r.status}）。1時間ほどたってからもう一度押してください。` : `${url} → HTTP ${r.status}`);
     return r.json();
   }
   // 一覧の中身を調べる：局数・国や分類・除く局の割合（有料局の無断再配信や大人向けが多い一覧は候補に出さない）
@@ -2083,20 +2085,27 @@
     return { n, bad, adult, groups: top };
   }
   async function scanLists(force) {
-    if (!force && Date.now() - (lists.scanAt || 0) < SCAN_EVERY) return;
+    if (scanBusy) return -1;
+    if (!force && Date.now() - (lists.scanAt || 0) < SCAN_EVERY) return 0;
+    scanBusy = true;
+    try { return await scanListsRun(force); } finally { scanBusy = false; }
+  }
+  async function scanListsRun(force) {
     lists.scanAt = Date.now(); saveLists();
+    const before = lists.cands.length; let searchFail = '';
     const since = new Date(Date.now() - 60 * 24 * 3600e3).toISOString().slice(0, 10);
     const seen = new Set([...lists.declined, ...lists.cands.map(c => c.id), ...lists.added.map(a => a.id)]);
     const repos = [];
-    for (const q of [`topic:iptv pushed:>${since}`, `m3u iptv in:name,description pushed:>${since}`]) {
+    for (const q of [`topic:iptv pushed:>${since}`, `m3u iptv in:name,description pushed:>${since}`, `topic:m3u pushed:>${since}`, `iptv playlist in:name,description pushed:>${since}`]) {
       try { const j = await ghJson(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&per_page=40`); for (const r of j.items || []) if (!r.fork && !r.archived && !KNOWN_REPOS.test(r.full_name) && !repos.some(x => x.full_name === r.full_name)) repos.push(r); }
-      catch (e) { addErr('新しい一覧の候補を探せませんでした（GitHub の検索）。今の一覧はそのまま使えます。\n理由：' + ((e && e.message) || e)); }
+      catch (e) { searchFail = (e && e.message) || String(e); addErr('新しい一覧の候補を探せませんでした（GitHub の検索）。今の一覧はそのまま使えます。\n理由：' + searchFail); }
     }
     let looked = 0;
     for (const r of repos) {
-      if (looked >= 8) break;
+      if (looked >= (force ? 12 : 8)) break;
       if ([...seen].some(id => id.startsWith(r.full_name + '/'))) continue;
-      looked++;
+      if (lists.looked[r.full_name] === r.pushed_at) continue;   // 前に調べて、その後更新のない所は飛ばす
+      looked++; lists.looked[r.full_name] = r.pushed_at;
       try {
         const t = await ghJson(`https://api.github.com/repos/${r.full_name}/git/trees/${encodeURIComponent(r.default_branch)}?recursive=1`);
         const files = (t.tree || []).filter(f => f.type === 'blob' && /\.m3u8?$/i.test(f.path) && f.size > 2000 && f.size < 8e6).sort((a, b) => b.size - a.size);
@@ -2113,6 +2122,19 @@
       } catch (e) { addErr(`一覧の候補「${r.full_name}」を調べられませんでした。今の一覧はそのまま使えます。\n理由：${(e && e.message) || e}`); }
     }
     saveLists(); renderLists();
+    if (searchFail && !looked) throw new Error(searchFail);
+    return lists.cands.length - before;
+  }
+  // 「M3Uを探す」ボタン：今入っていない一覧を、すぐ探す
+  async function scanNow() {
+    const msg = t => { $('m3uMsg').textContent = t; $('m3uMsg').hidden = !t; };
+    const b = $('m3uScanBtn'); b.disabled = true; msg('GitHub で今入っていないM3U一覧を探しています…');
+    try {
+      const n = await scanLists(true);
+      if (n === -1) msg('今探しているところです。少し待ってください。');
+      else msg(n > 0 ? `新しい一覧の候補が${n}件見つかりました。上の「新しい一覧の候補」から入れられます。` : '新しい一覧の候補は見つかりませんでした（今入っている一覧、入れないにした一覧、前に調べた一覧は除いています）。');
+    } catch (e) { msg('探せませんでした。' + ((e && e.message) || e) + ' 今の一覧はそのまま使えます。'); }
+    finally { b.disabled = false; }
   }
   async function loadUserLists() {
     const stale = [];
@@ -2305,6 +2327,7 @@
     if (t.dataset.play) { const ch = chAt(+t.dataset.play); if (ch) { rememberPos(t); play(ch); } return; }
     if (t.dataset.fav) { const ch = chAt(+t.dataset.fav); if (ch) toggleFav(ch); return; }
     if (t.id === 'adultBtn') { cvStatus = 'all'; cvFb = ''; setQ(''); return openView('g:adult'); }
+    if (t.id === 'm3uScanBtn') return scanNow();
     if (t.id === 'm3uAddBtn') { $('m3uForm').hidden = !$('m3uForm').hidden; if (!$('m3uForm').hidden) $('m3uUrl').focus(); return; }
     if (t.id === 'm3uGo') return addOwnList();
     if (t.dataset.ladd) return addList(t.dataset.ladd);
