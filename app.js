@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.32
+/* Web TV by Urushihara v1.0.34
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.32';
+  const VERSION = '1.0.34';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -73,7 +73,8 @@
       const cc = (String(a['tvg-id'] || '').match(/\.([a-z]{2})(@|$)/i) || [])[1];
       const tc = String(a['tvg-country'] || '').split(/[;,]/)[0].trim().toLowerCase();
       const code = (cc || tc || '').toLowerCase();
-      const country = a['x-us'] ? 'United States' : (code && byCode[code === 'gb' ? 'uk' : code]) || 'International';
+      const gc = countryByName[String(a['group-title'] || '').trim().toLowerCase()];
+      const country = a['x-us'] ? 'United States' : (code && byCode[code === 'gb' ? 'uk' : code]) || (gc && gc[1]) || 'International';
       const keep = m[1].replace(/\s+group-title="[^"]*"/, '').replace(/\s+x-us="1"/, '');
       out.push(`#EXTINF:-1${keep} group-title="${country}" x-extra="1" x-cat="${(a['group-title'] || '').replace(/"/g, '')}",${m[2]}`, ...opts, l);
       head = null;
@@ -2015,7 +2016,7 @@
   let lastApplied = null;
   function moreM3U() {
     // 同じ局（同じ配信アドレス）は、今の一覧の方を残して1つにまとめる（parseM3U で配信アドレスが同じ物は飛ばす）
-    return MORE_SOURCES.map(src => moreTexts[src.id] || '').filter(Boolean).join('\n').replace(/^#EXTM3U.*$/gm, '').replace(/^#EXTINF:(-?\d+)/gm, '#EXTINF:$1 x-more="1"');
+    return [...MORE_SOURCES.map(src => moreTexts[src.id] || ''), ...lists.added.map(a => userTexts[a.id] || '')].filter(Boolean).join('\n').replace(/^#EXTM3U.*$/gm, '').replace(/^#EXTINF:(-?\d+)/gm, '#EXTINF:$1 x-more="1"');
   }
   function reapplyMore() {
     if (!lastApplied) return;
@@ -2044,6 +2045,144 @@
       } catch (e) { addErr(`追加の一覧「${src.name}」を新しくできませんでした。前に覚えた一覧（無ければアプリに入っている一覧）で表示しています。\n理由：${(e && e.message) || e}`); }
     }
     if (changed) reapplyMore();
+  }
+  // ---------- M3U一覧を自動で探す（週に1回、GitHub の公開一覧から候補を探す。入れるのは本人が「入れる」を押した物だけ） ----------
+  const LISTS_KEY = 'webtv-lists-v1', SCAN_EVERY = 7 * 24 * 3600e3;
+  const lists = Object.assign({ scanAt: 0, cands: [], declined: [], added: [] }, load(LISTS_KEY, {}));
+  const userTexts = {};   // 入れた一覧の id → 一覧の文字
+  const saveLists = () => save(LISTS_KEY, lists);
+  const userKey = id => `./__webtv_user_${fnv(id)}.m3u`;
+  const KNOWN_REPOS = /^(iptv-org\/|free-tv\/iptv$|nexonic-technologies\/|freecasthub\/)/i;
+  async function ghJson(url) {
+    const r = await tfetch(url, { cache: 'no-store', headers: { Accept: 'application/vnd.github+json' } }, 20000);
+    if (!r.ok) throw new Error(`${url} → HTTP ${r.status}`);
+    return r.json();
+  }
+  // 一覧の中身を調べる：局数・国や分類・除く局の割合（有料局の無断再配信や大人向けが多い一覧は候補に出さない）
+  function inspectM3U(text) {
+    let n = 0, bad = 0, adult = 0; const groups = {}; let info = null;
+    for (const raw of text.split(/\r?\n/)) {
+      const l = raw.trim(); if (!l) continue;
+      if (l.startsWith('#EXTINF')) { info = l; continue; }
+      if (l.startsWith('#') || !info) continue;
+      n++;
+      const title = info.split(',').slice(1).join(',').trim();
+      const gt = (info.match(/group-title="([^"]*)"/) || [])[1] || '';
+      for (const g of gt.split(';')) { const k = g.trim(); if (k) groups[k] = (groups[k] || 0) + 1; }
+      const r = staticReason(l, {}, [], title);
+      if (r && (r === PAID_REASON || /無断の再配信|IPアドレス/.test(r))) bad++;
+      if (/xxx|adult|porn|18\+/i.test(gt) || ADULT_NAME.test(title)) adult++;
+      info = null;
+    }
+    const top = Object.entries(groups).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k]) => k);
+    return { n, bad, adult, groups: top };
+  }
+  async function scanLists(force) {
+    if (!force && Date.now() - (lists.scanAt || 0) < SCAN_EVERY) return;
+    lists.scanAt = Date.now(); saveLists();
+    const since = new Date(Date.now() - 60 * 24 * 3600e3).toISOString().slice(0, 10);
+    const seen = new Set([...lists.declined, ...lists.cands.map(c => c.id), ...lists.added.map(a => a.id)]);
+    const repos = [];
+    for (const q of [`topic:iptv pushed:>${since}`, `m3u iptv in:name,description pushed:>${since}`]) {
+      try { const j = await ghJson(`https://api.github.com/search/repositories?q=${encodeURIComponent(q)}&sort=stars&per_page=40`); for (const r of j.items || []) if (!r.fork && !r.archived && !KNOWN_REPOS.test(r.full_name) && !repos.some(x => x.full_name === r.full_name)) repos.push(r); }
+      catch (e) { addErr('新しい一覧の候補を探せませんでした（GitHub の検索）。今の一覧はそのまま使えます。\n理由：' + ((e && e.message) || e)); }
+    }
+    let looked = 0;
+    for (const r of repos) {
+      if (looked >= 8) break;
+      if ([...seen].some(id => id.startsWith(r.full_name + '/'))) continue;
+      looked++;
+      try {
+        const t = await ghJson(`https://api.github.com/repos/${r.full_name}/git/trees/${encodeURIComponent(r.default_branch)}?recursive=1`);
+        const files = (t.tree || []).filter(f => f.type === 'blob' && /\.m3u8?$/i.test(f.path) && f.size > 2000 && f.size < 8e6).sort((a, b) => b.size - a.size);
+        const f = files[0]; if (!f) continue;
+        const id = `${r.full_name}/${f.path}`; if (seen.has(id)) continue;
+        const url = `https://raw.githubusercontent.com/${r.full_name}/${r.default_branch}/${f.path.split('/').map(encodeURIComponent).join('/')}`;
+        const text = await (await tfetch(url, { cache: 'no-store' }, 30000)).text();
+        if (!text.includes('#EXTINF')) continue;
+        const st = inspectM3U(text);
+        if (st.n < 5) continue;
+        if (st.bad / st.n > 0.1 || st.adult / st.n > 0.1) { addErr(`一覧「${id}」は候補に出しませんでした。理由：有料局の無断の再配信らしい局や大人向けの局が多く（${st.n}局中 ${st.bad + st.adult}局）、怪しい一覧と判断したため。`); seen.add(id); lists.declined.push(id); continue; }
+        lists.cands.push({ id, name: `${r.full_name} / ${f.path.split('/').pop()}`, url, n: st.n, at: r.pushed_at, groups: st.groups });
+        seen.add(id); saveLists(); renderLists();
+      } catch (e) { addErr(`一覧の候補「${r.full_name}」を調べられませんでした。今の一覧はそのまま使えます。\n理由：${(e && e.message) || e}`); }
+    }
+    saveLists(); renderLists();
+  }
+  async function loadUserLists() {
+    const stale = [];
+    for (const a of lists.added) {
+      try { const c = await caches.open(DATA_CACHE); const r = await c.match(userKey(a.id)); if (r) { userTexts[a.id] = await r.text(); if (Date.now() - (+r.headers.get('x-saved') || 0) > DATA_MAX_AGE) stale.push(a); } else stale.push(a); } catch { stale.push(a); }
+    }
+    if (lists.added.some(a => userTexts[a.id])) reapplyMore();
+    let changed = false;
+    for (const a of stale) if (await fetchUserList(a)) changed = true;
+    if (changed) reapplyMore();
+  }
+  async function fetchUserList(a) {
+    try {
+      const t = await fetchList([a.url], 200);
+      userTexts[a.id] = t; a.n = inspectM3U(t).n; saveLists(); renderLists();
+      try { const c = await caches.open(DATA_CACHE); await c.put(userKey(a.id), new Response(t, { headers: { 'content-type': 'text/plain', 'x-saved': String(Date.now()) } })); } catch {}
+      return true;
+    } catch (e) { addErr(`入れた一覧「${a.name}」を新しくできませんでした。前に覚えた分で表示しています。\n理由：${(e && e.message) || e}`); return false; }
+  }
+  // 自分でM3Uの住所を入れて取り込む（GitHub の外の一覧も可）
+  async function addOwnList() {
+    const msg = t => { $('m3uMsg').textContent = t; $('m3uMsg').hidden = !t; };
+    let url = $('m3uUrl').value.trim();
+    if (!url) return msg('M3Uの住所を入れてください。');
+    if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+    try { url = new URL(url).href; } catch { return msg('住所の形が正しくありません：' + url); }
+    if (lists.added.some(a => a.url === url)) return msg('この一覧はもう入っています。');
+    if (!ANDROID && /^http:/i.test(url)) msg('http の住所です。iPhone では読み込めないことがあります。読み込んでいます…'); else msg('読み込んでいます…');
+    $('m3uGo').disabled = true;
+    try {
+      let r;
+      try { r = await tfetch(url, { cache: 'no-store' }, 30000); }
+      catch (e) { throw new Error(e instanceof TimeoutErr ? '30秒待っても読み込めませんでした。' : '読み込めませんでした。住所が間違っているか、配信元がアプリからの読み込みを許していません（CORS制限）。'); }
+      if (!r.ok) throw new Error(`読み込めませんでした（HTTP ${r.status}）。住所が間違っているか、一覧が消えています。`);
+      const t = await r.text();
+      if (!t.includes('#EXTINF')) throw new Error('M3Uの一覧ではありませんでした（局の行 #EXTINF がありません）。');
+      const st = inspectM3U(t);
+      const name = decodeURIComponent((new URL(url).pathname.split('/').filter(Boolean).pop()) || new URL(url).hostname);
+      const id = 'own:' + url;
+      const a = { id, name: `${new URL(url).hostname} / ${name}`, url, n: st.n, at: Date.now(), groups: st.groups, added: Date.now(), own: 1 };
+      lists.added.push(a); lists.declined = lists.declined.filter(x => x !== id);
+      userTexts[id] = t;
+      try { const c = await caches.open(DATA_CACHE); await c.put(userKey(id), new Response(t, { headers: { 'content-type': 'text/plain', 'x-saved': String(Date.now()) } })); } catch {}
+      saveLists(); renderLists(); reapplyMore();
+      $('m3uUrl').value = ''; $('m3uForm').hidden = true;
+      msg(`「${a.name}」を入れました（${st.n}局。重なった局はまとめ、入れない決まりの局は除いています）。`);
+    } catch (e) { msg('入れられませんでした。' + ((e && e.message) || e) + ' 今の一覧はそのまま使えます。'); }
+    finally { $('m3uGo').disabled = false; }
+  }
+  async function addList(id) {
+    const c = lists.cands.find(x => x.id === id); if (!c) return;
+    lists.cands = lists.cands.filter(x => x.id !== id);
+    lists.added.push({ id: c.id, name: c.name, url: c.url, n: c.n, at: c.at, groups: c.groups, added: Date.now() });
+    saveLists(); renderLists();
+    if (await fetchUserList(lists.added[lists.added.length - 1])) reapplyMore();
+  }
+  function declineList(id) {
+    lists.cands = lists.cands.filter(x => x.id !== id);
+    if (!lists.declined.includes(id)) lists.declined.push(id);
+    saveLists(); renderLists();
+  }
+  async function dropList(id) {
+    lists.added = lists.added.filter(x => x.id !== id);
+    if (!lists.declined.includes(id)) lists.declined.push(id);   // 消した一覧は候補にも出さない
+    delete userTexts[id];
+    try { const c = await caches.open(DATA_CACHE); await c.delete(userKey(id)); } catch {}
+    saveLists(); renderLists(); reapplyMore();
+  }
+  const fmtDay = t => { const d = new Date(t); return isNaN(d) ? '' : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`; };
+  function renderLists() {
+    const sec = $('listSection'); if (!sec) return;
+    const row = (x, btns) => `<div class="lrow"><div><b>${esc(x.name)}</b><br><span class="sub">${x.n}局・最終更新 ${esc(fmtDay(x.at))}${x.groups && x.groups.length ? '・' + esc(x.groups.join('、')) : ''}</span></div><div class="lbtns">${btns}</div></div>`;
+    $('candWrap').hidden = !lists.cands.length;
+    $('candList').innerHTML = lists.cands.map(c => row(c, `<button type="button" data-ladd="${esc(c.id)}">入れる</button><button type="button" data-lno="${esc(c.id)}">入れない</button>`)).join('');
+    $('addedList').innerHTML = lists.added.map(a => row(a, `<button type="button" data-ldrop="${esc(a.id)}">消す</button>`)).join('');
   }
   function applyData(data, saved, fresh) {
     if (data.l && data.l.h) { setLangData(data.l); langSaved = data.l.bundled ? 0 : (data.l.saved || 0); }
@@ -2149,6 +2288,11 @@
     if (t.dataset.cg !== undefined) { cvGenre = t.dataset.cg; history.replaceState({ c: openKey }, '', '#c'); return openView(openKey); }
     if (t.dataset.play) { const ch = chs[+t.dataset.play]; if (ch) { rememberPos(t); play(ch); } return; }
     if (t.dataset.fav) { const ch = chs[+t.dataset.fav]; if (ch) toggleFav(ch); return; }
+    if (t.id === 'm3uAddBtn') { $('m3uForm').hidden = !$('m3uForm').hidden; if (!$('m3uForm').hidden) $('m3uUrl').focus(); return; }
+    if (t.id === 'm3uGo') return addOwnList();
+    if (t.dataset.ladd) return addList(t.dataset.ladd);
+    if (t.dataset.lno) return declineList(t.dataset.lno);
+    if (t.dataset.ldrop) return dropList(t.dataset.ldrop);
     if (t.dataset.restore !== undefined) { const u = remKeys[+t.dataset.restore]; if (u) restoreCh(u); return; }
     if (t.dataset.save) return saveRecording(+t.dataset.save);
     if (t.dataset.del) return deleteRecording(+t.dataset.del);
@@ -2172,6 +2316,7 @@
       case 'langMore': langAll = !langAll; return renderLangs();
     }
   });
+  $('m3uUrl').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addOwnList(); } });
   $('topCountry').addEventListener('change', e => { const k = e.target.value; if (!k) return goHome(); if (openKey) history.replaceState({ c: 'c:' + k }, '', '#c'); openCountry(k); });
   $('search').addEventListener('input', () => { renderCountries(); renderShowHit(); });
   let cvsTimer = 0;
@@ -2205,7 +2350,8 @@
       applyData(text, saved, false);
       restoreView();
       autoUpdate();
-      setTimeout(() => { loadMore(); }, 0);
+      setTimeout(() => { loadMore(); renderLists(); loadUserLists(); }, 0);
+      setTimeout(() => { scanLists(false); }, 8000);
     } catch (e) {
       showStatus('局リストを読み込めませんでした。\n' + ((e && e.message) || e));
     }
