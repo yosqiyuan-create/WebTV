@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.38
+/* Web TV by Urushihara v1.0.39
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.38';
+  const VERSION = '1.0.39';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -740,7 +740,8 @@
     const items = dedupe(favs.map(f => chByUrl.get(f.url)).filter(Boolean).filter(ch => !isManual(ch)), dispCountry);
     $('favList').innerHTML = items.map(ch => chItem(ch, countryJa(ch.countries[0]) + (ch.quality ? ' · ' + ch.quality : ''))).join('');
     $('favEmpty').hidden = true;
-    for (const ch of items) if ((needRecheck(ch) || !knownCh(ch)) && !inflight.has(ch.url)) check(ch, true).then(() => renderFavs());
+    // 星の局は、まとめた同じ局の仲間も確かめる（見れる方に入れ替えるため）
+    for (const ch of [...new Set(items.flatMap(dupMembers))]) if ((needRecheck(ch) || !knownCh(ch)) && !inflight.has(ch.url)) check(ch, true).then(() => renderFavs());
   }
   // 星が付いていても Pluto TV・Samsung TV Plus の局なら外す。同じ番組を別の所で見れる局があれば、そちらに星を付ける
   function moveBannedFavs() {
@@ -973,7 +974,7 @@
       runtimeFail[ch.url] = '再生しようとしたところ失敗しました：' + why;
       probeCache[ch.url] = { ok: false, r: runtimeFail[ch.url], t: Date.now() }; saveProbe();
       removeCh(ch, runtimeFail[ch.url], false);
-      stopMedia();
+      stopMedia(); dupFallbackSoon(ch);
       vmsg(''); addErr(`再生できなかった局：${ch.name}\n理由：${runtimeFail[ch.url]}\nURL：${ch.url}`);
       scheduleReasons(); refreshLists();
     };
@@ -1007,10 +1008,23 @@
     runtimeFail[ch.url] = '再生しようとしたところ失敗しました：' + (MEDIA_ERR[video.error && video.error.code] || '原因不明のエラー') + '。';
     probeCache[ch.url] = { ok: false, r: runtimeFail[ch.url], t: Date.now() }; saveProbe();
     removeCh(ch, runtimeFail[ch.url], false);
-    stopMedia();
+    stopMedia(); dupFallbackSoon(ch);
     vmsg(''); addErr(`再生できなかった局：${ch.name}\n理由：${runtimeFail[ch.url]}\nURL：${ch.url}`);
     scheduleReasons(); refreshLists();
   });
+  // ---------- 同じ局の別の配信へ切り替える ----------
+  // 重なっている局（同じ局名・同じ国）を開いて見れなかった時は、見れる方（見れた → まだ確かめてない → 前に見れなかった の順）へ自動で切り替える
+  let fbTried = new Set();
+  function dupFallbackSoon(ch) {
+    if (!ch) return;
+    fbTried.add(ch.url);
+    const others = dupMembers(ch).filter(x => x !== ch && !fbTried.has(x.url) && !runtimeFail[x.url]);
+    if (!others.length) return;
+    const rank = x => (chState(x) === 'ok' ? 0 : chState(x) === 'unk' ? 1 : 2);
+    const next = others.sort((a, b) => (rank(a) - rank(b)) || ((/^https:/i.test(a.url) ? 0 : 1) - (/^https:/i.test(b.url) ? 0 : 1)) || (qualNum(b) - qualNum(a)))[0];
+    addErr(`「${ch.name}」が見れなかったので、同じ局の別の配信「${next.name}」に切り替えました。\nURL：${next.url}`);
+    setTimeout(() => { if (current === ch) { fbTried.add(next.url); play(next); } }, 0);
+  }
   // ---------- 途中で止まる局の見張り ----------
   // 少し映ってから止まる局（地域制限の「残念」画面など）は、見れた事にしない。止まったら理由を出して一覧から外す
   function stopFail(ch, why) {
@@ -1018,7 +1032,7 @@
     runtimeFail[ch.url] = why;
     probeCache[ch.url] = { ok: false, r: why, t: Date.now() }; saveProbe();
     removeCh(ch, why, false);
-    stopMedia();
+    stopMedia(); dupFallbackSoon(ch);
     vmsg(''); addErr(`途中で止まった局：${ch.name}\n理由：${why}\nURL：${ch.url}`);
     reasonsDirty = true; scheduleReasons(); refreshLists();
   }
@@ -2324,7 +2338,7 @@
     if (t.dataset.fb !== undefined) { cvFb = t.dataset.fb; history.replaceState({ c: 'g:sports' }, '', '#c'); return openView('g:sports'); }
     if (t.dataset.g) return openKey && openKey.startsWith('g:') ? (history.replaceState({ c: 'g:' + t.dataset.g }, '', '#c'), openView('g:' + t.dataset.g)) : openGenre(t.dataset.g);
     if (t.dataset.cg !== undefined) { cvGenre = t.dataset.cg; history.replaceState({ c: openKey }, '', '#c'); return openView(openKey); }
-    if (t.dataset.play) { const ch = chAt(+t.dataset.play); if (ch) { rememberPos(t); play(ch); } return; }
+    if (t.dataset.play) { const ch = chAt(+t.dataset.play); if (ch) { fbTried = new Set(); rememberPos(t); play(ch); } return; }
     if (t.dataset.fav) { const ch = chAt(+t.dataset.fav); if (ch) toggleFav(ch); return; }
     if (t.id === 'adultBtn') { cvStatus = 'all'; cvFb = ''; setQ(''); return openView('g:adult'); }
     if (t.id === 'm3uScanBtn') return scanNow();
@@ -2391,7 +2405,7 @@
       restoreView();
       autoUpdate();
       setTimeout(() => { loadMore(); renderLists(); loadUserLists(); }, 0);
-      setTimeout(() => { scanLists(false); }, 8000);
+      setTimeout(() => { scanLists(false).catch(() => {}); }, 8000);
     } catch (e) {
       showStatus('局リストを読み込めませんでした。\n' + ((e && e.message) || e));
     }
