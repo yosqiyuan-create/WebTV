@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.39
+/* Web TV by Urushihara v1.0.40
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.39';
+  const VERSION = '1.0.40';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -582,7 +582,31 @@
     if (pc.trx || (!pc.sub && pc.cors)) out.push('翻訳不可');
     return out;
   }
-  const subBadges = ch => subLabels(ch).map(t => `<span class="badge sb${t === '翻訳不可' ? ' sbx' : t === '字幕未確認' ? ' sbu' : t === '字幕無し' ? ' sbn' : ''}">${esc(t)}</span>`).join('');
+  const subBadges = ch => subLabels(ch).concat([trLabel(ch)]).map(t => `<span class="badge sb${t === '翻訳不可' || t === '翻訳✕' ? ' sbx' : t.startsWith('翻訳○') ? ' sbo' : t === '字幕未確認' || t === '翻訳未確認' ? ' sbu' : t === '字幕無し' ? ' sbn' : ''}">${esc(t)}</span>`).join('');
+  // ---------- 翻訳できるかの表記：翻訳○ 字幕 / 翻訳○ 音声 / 翻訳✕ / 翻訳未確認 ----------
+  // 再生して実際に分かった結果は配信アドレスごとに7日覚える。それ以外は、確かめた配信の中身（字幕・音声を読めるか・言語）から決める
+  const TRS_KEY = 'webtv-trs-v1', TRS_TTL = 7 * 24 * 3600e3;
+  const trs = load(TRS_KEY, {});
+  { const now = Date.now(); let ch = false; for (const u in trs) if (now - trs[u].t > TRS_TTL) { delete trs[u]; ch = true; } if (ch) save(TRS_KEY, trs); }
+  // 音声認識（whisper-tiny）が聞き取れる言語（ISO 639-2/3）
+  const ASR_LANGS = new Set('eng zho chi cmn yue deu ger spa rus kor fra fre jpn por tur pol cat nld dut ara arb swe ita ind hin fin vie heb ukr ell gre msa zsm may ces cze ron rum dan hun tam nor nob nno tha urd hrv bul lit lat mri mao mal cym wel slk slo tel fas pes per lav ben srp aze slv kan est ekk mkd mac bre eus baq isl ice hye arm nep npi mon khk bos kaz sqi alb swa swh glg mar pan sin khm sna yor som afr oci kat geo bel tgk snd guj amh yid lao uzb uzn fao hat pus tuk mlt san ltz mya bur bod tib tgl fil mlg asm tat haw lin hau bak jav sun'.split(' '));
+  function trMark(ch, st) {
+    if (!ch) return;
+    const o = trs[ch.url]; if (o && o.s === st && Date.now() - o.t < 3600e3) return;
+    trs[ch.url] = { s: st, t: Date.now() }; save(TRS_KEY, trs);
+    showSubState(); if (openKey) renderChannelsSoon();
+  }
+  function trState(ch) {
+    const r = trs[ch.url]; if (r && Date.now() - r.t < TRS_TTL) return r.s;
+    const pc = probeCache[ch.url];
+    if (!pc || !pc.ok || !pc.sc) return '';            // まだ確かめていない・確かめられなかった
+    if (pc.sub) return 'sub';                           // 字幕がある：無料の翻訳（Google翻訳の公開窓口など）で日本語にできる
+    if (pc.cors) return 'x';                            // 字幕が無く、配信元が音声の読み込みを許していない
+    const code = langCodes[(ch.langs || [])[0]];
+    if (!code) return '';                               // 言語が分からない：決めつけない
+    return ASR_LANGS.has(code) ? 'asr' : 'x';
+  }
+  const trLabel = ch => ({ sub: '翻訳○ 字幕', asr: '翻訳○ 音声', x: '翻訳✕' })[trState(ch)] || '翻訳未確認';
   function showSubState() { const el = $('psub'); if (!el) return; el.innerHTML = current ? subBadges(current) : ''; }
   // ---------- 同じ局をまとめる ----------
   // 同じ国の中で、局名が同じ物（画質表示・国名表示の違いだけの物も含む）は1つにまとめる。国が違えば別の局。
@@ -962,6 +986,8 @@
     $('pname').textContent = ch.name;
     $('pcountry').textContent = ch.countries.map(countryJa).join('・') + (ch.quality ? ' · ' + ch.quality : '');
     showSubState();
+    // 開いた局の字幕・翻訳の状態がまだ分からなければ、裏で確かめて表記を直す
+    { const pc = probeCache[ch.url]; if ((!pc || !pc.sc || isStale(pc)) && !inflight.has(ch.url)) setTimeout(() => check(ch, true).then(() => { if (current === ch) showSubState(); if (openKey) renderChannelsSoon(); }), 1500); }
     updateFavNow();
     { const fr = failReason(ch), t = remLast(ch);
       vmsg(fr ? '読み込み中…（前に「見れなかった」局です。映像が出たら「見れた」に直します）' : '読み込み中…'); }
@@ -1352,9 +1378,9 @@
         if (current !== ch || !trOn) return;
         let ja = text;
         try { ja = await translate(text, effLang('', text)); } catch {}
-        if (current === ch && trOn) { capPush(ja); trClearX(ch); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
+        if (current === ch && trOn) { capPush(ja); trClearX(ch); trMark(ch, 'asr'); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
       },
-      onFail: reason => { done(); if (current === ch) { trMode = ''; trSetFail(ch, reason); } }
+      onFail: reason => { done(); if (current === ch) { trMode = ''; trSetFail(ch, reason); if (!(probeCache[ch.url] || {}).sub) trMark(ch, 'x'); } }
     });
   }
   // 字幕が変わるたびにすぐ訳すと、少しずつ増える字幕（放送字幕CC）で翻訳先に何度も頼んで断られるので、
@@ -1375,7 +1401,7 @@
     // 映像の上には日本語字幕だけを出す（訳せなかった元の字幕は出さない）
     try {
       const ja = await translate(raw, lang, force);
-      if (current === ch && trOn) { capPush(ja); trOk(ch); }
+      if (current === ch && trOn) { capPush(ja); trOk(ch); trMark(ch, 'sub'); }
     } catch (e) {
       if (current !== ch || !trOn) return;
       if (e && e.cooling) { if (!trRetryTimer) scheduleTrRetry(ch, raw, e.wait || 5000); return; }   // 全部休ませ中：頼まずに再挑戦を待つ
