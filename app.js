@@ -1,8 +1,8 @@
-/* Web TV by Urushihara v1.0.40
+/* Web TV by Urushihara v1.0.41
    局データ: iptv-org（無料・公開）。有料API・ポイント制は使わない。 */
 (() => {
   'use strict';
-  const VERSION = '1.0.40';
+  const VERSION = '1.0.41';
   const SOURCES = [
     'https://iptv-org.github.io/iptv/index.country.m3u',
     'https://raw.githubusercontent.com/iptv-org/iptv/gh-pages/index.country.m3u'
@@ -579,7 +579,7 @@
       const names = [...new Set((pc.sl && pc.sl.length ? pc.sl : ['']).map(k => subLangJa(k, ch)))];
       for (const n of names) out.push(n ? `${n.replace(/語$/, '')}語字幕` : '字幕あり（言語不明）');
     } else out.push('字幕無し');
-    if (pc.trx || (!pc.sub && pc.cors)) out.push('翻訳不可');
+    if (pc.trx) out.push('翻訳不可');
     return out;
   }
   const subBadges = ch => subLabels(ch).concat([trLabel(ch)]).map(t => `<span class="badge sb${t === '翻訳不可' || t === '翻訳✕' ? ' sbx' : t.startsWith('翻訳○') ? ' sbo' : t === '字幕未確認' || t === '翻訳未確認' ? ' sbu' : t === '字幕無し' ? ' sbn' : ''}">${esc(t)}</span>`).join('');
@@ -597,14 +597,9 @@
     showSubState(); if (openKey) renderChannelsSoon();
   }
   function trState(ch) {
+    // 推測では付けない。実際に再生して日本語字幕が出た（○）か、字幕でも音声でも試して出なかった（✕）結果だけを使う
     const r = trs[ch.url]; if (r && Date.now() - r.t < TRS_TTL) return r.s;
-    const pc = probeCache[ch.url];
-    if (!pc || !pc.ok || !pc.sc) return '';            // まだ確かめていない・確かめられなかった
-    if (pc.sub) return 'sub';                           // 字幕がある：無料の翻訳（Google翻訳の公開窓口など）で日本語にできる
-    if (pc.cors) return 'x';                            // 字幕が無く、配信元が音声の読み込みを許していない
-    const code = langCodes[(ch.langs || [])[0]];
-    if (!code) return '';                               // 言語が分からない：決めつけない
-    return ASR_LANGS.has(code) ? 'asr' : 'x';
+    return '';
   }
   const trLabel = ch => ({ sub: '翻訳○ 字幕', asr: '翻訳○ 音声', x: '翻訳✕' })[trState(ch)] || '翻訳未確認';
   function showSubState() { const el = $('psub'); if (!el) return; el.innerHTML = current ? subBadges(current) : ''; }
@@ -1376,9 +1371,9 @@
       onStatus: m => { if (current === ch && trOn) trNote(m); },
       onText: async text => {
         if (current !== ch || !trOn) return;
-        let ja = text;
-        try { ja = await translate(text, effLang('', text)); } catch {}
-        if (current === ch && trOn) { capPush(ja); trClearX(ch); trMark(ch, 'asr'); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
+        let ja = text, jaOk = false;
+        try { ja = await translate(text, effLang('', text)); jaOk = true; } catch {}
+        if (current === ch && trOn) { capPush(ja); trClearX(ch); if (jaOk && ja && ja.trim()) trMark(ch, 'asr'); if (trFail[ch.url]) { delete trFail[ch.url]; scheduleReasons(); } }
       },
       onFail: reason => { done(); if (current === ch) { trMode = ''; trSetFail(ch, reason); if (!(probeCache[ch.url] || {}).sub) trMark(ch, 'x'); } }
     });
@@ -1401,7 +1396,7 @@
     // 映像の上には日本語字幕だけを出す（訳せなかった元の字幕は出さない）
     try {
       const ja = await translate(raw, lang, force);
-      if (current === ch && trOn) { capPush(ja); trOk(ch); trMark(ch, 'sub'); }
+      if (current === ch && trOn) { capPush(ja); trOk(ch); if (ja && ja.trim()) trMark(ch, 'sub'); }
     } catch (e) {
       if (current !== ch || !trOn) return;
       if (e && e.cooling) { if (!trRetryTimer) scheduleTrRetry(ch, raw, e.wait || 5000); return; }   // 全部休ませ中：頼まずに再挑戦を待つ
